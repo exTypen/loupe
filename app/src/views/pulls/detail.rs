@@ -282,10 +282,11 @@ impl PullDetail {
         let (d, parsed, source) = match r {
             Ok(x) => x,
             Err(e) => {
-                // A poll failing again with the same message doesn't raise the alert again (the Swift app did, every
-                // minute while offline); the header keeps a mark until a load works.
-                if let Some(m) = e.user_message() && self.load_error.as_ref() != Some(&m) {
-                    self.error = Some(m.clone());
+                // Only a first load that fails raises the alert: once the PR has shown, a failing poll or reload
+                // (the Swift app alerted every minute while offline; a flaky network alerted on every drop) only
+                // marks the header until a load works.
+                if let Some(m) = e.user_message() {
+                    if self.last_loaded.is_none() && self.load_error.is_none() { self.error = Some(m.clone()) }
                     self.load_error = Some(m);
                 }
                 return;
