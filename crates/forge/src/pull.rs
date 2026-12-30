@@ -25,75 +25,63 @@ pub const KEPT_DETAILS: usize = 2;
 
 // MARK: - List
 
-#[derive(Debug, Clone)]
+/// One list of a repository's PRs (a state, and an author when the server filters by one).
+#[derive(Debug, Clone, Default)]
 pub struct PullList {
-    /// "open" | "closed" | "all"
-    pub state: String,
     pub pulls: Vec<PullRequest>,
     pub error: Option<String>,
     pub last_updated: Option<Instant>,
-    /// The state `pulls` holds.
-    pub loaded_state: Option<String>,
-    /// PR number.
-    pub selected: Option<i64>,
-    page: usize,
-    exhausted: bool,
+    /// The next page to ask for on scrolling to the end; None at the end.
+    pub next: Option<usize>,
 }
 
-impl Default for PullList {
-    fn default() -> Self {
-        Self { state: "open".into(), pulls: vec![], error: None, last_updated: None, loaded_state: None, selected: None, page: 1, exhausted: false }
-    }
-}
-
-/// A finished list load: the pages that were fetched for `state`.
-pub struct ListLoad {
-    pub state: String,
-    pub result: Result<(Vec<PullRequest>, usize)>,
+/// Fetched pages: their PRs and the page after them, if there may be one.
+#[derive(Debug, Clone, Default)]
+pub struct Pages {
+    pub pulls: Vec<PullRequest>,
+    pub next: Option<usize>,
 }
 
 impl PullList {
     /// Coming back to the list within a poll interval shows what's loaded.
     pub fn should_load_on_show(&self) -> bool {
-        self.loaded_state.as_deref() != Some(&self.state) || self.last_updated.is_none_or(|t| t.elapsed() > RELOAD_AFTER)
+        self.last_updated.is_none_or(|t| t.elapsed() > RELOAD_AFTER)
     }
 
-    /// The detail replaces the list, and deselecting reloads it: polling it meanwhile is wasted.
-    pub fn wants_load(&self) -> bool {
-        self.selected.is_none()
+    /// Blocking. The pages from `from` on: all of them for the open list (it is small), one screenful or two of
+    /// closed / all.
+    ///
+    /// Forgejo builds a page's PRs one after another, with git work for each, so a page takes as long as it is big:
+    /// six small pages at once instead of 50 PRs per request, one request after the other. GitHub's are quick, and
+    /// requests there count against a limit.
+    pub fn fetch(client: &Client, repo: &RemoteRepo, state: &str, poster: Option<&str>, from: usize) -> Result<Pages> {
+        let (size, wave) = if client.github { (PULL_PAGE, 1) } else { (10, 6) };
+        let (mut pulls, mut seen, mut page) = (vec![], HashSet::new(), from);
+        loop {
+            let got: Vec<Result<Vec<PullRequest>>> = std::thread::scope(|s| {
+                let hs: Vec<_> = (page..page + wave).map(|p| s.spawn(move || client.pulls(repo, state, poster, p, size))).collect();
+                hs.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            let got = got.into_iter().collect::<Result<Vec<_>>>()?;
+            // The server's own page size may be smaller than ours (MAX_RESPONSE_ITEMS): the longest page tells.
+            let full = if wave == 1 { size } else { got.iter().map(Vec::len).max().unwrap_or(0) };
+            let end = got.iter().any(|g| g.is_empty() || g.len() < full);
+            page += wave;
+            // A PR opened meanwhile moves the rest down: the same one can be on two pages.
+            pulls.extend(got.into_iter().flatten().filter(|p| seen.insert(p.id)));
+            if end || state != "open" { return Ok(Pages { pulls, next: (!end).then_some(page) }) }
+        }
     }
 
-    /// Blocking. Reloads from page 1. The open list is small, so it is fetched completely; closed/all keep just the
-    /// first page.
-    pub fn fetch(client: &Client, repo: &RemoteRepo, state: &str) -> ListLoad {
-        let result = (|| {
-            let mut all = client.pulls(repo, state, 1)?;
-            let mut p = 1;
-            if state == "open" {
-                while all.len() == p * PULL_PAGE {
-                    p += 1;
-                    all.extend(client.pulls(repo, state, p)?);
-                }
-            }
-            Ok((all, p))
-        })();
-        ListLoad { state: state.into(), result }
-    }
-
-    /// Returns whether `pulls` changed. An unchanged poll must not re-render the list or rewrite the cache; a
-    /// failed or cancelled one keeps the list it already shows.
-    pub fn apply(&mut self, load: ListLoad, repo: &RemoteRepo) -> bool {
-        if load.state != self.state { return false; } // state switched mid-flight
-        match load.result {
-            Ok((all, p)) => {
-                let changed = all != self.pulls;
-                if changed { self.pulls = all; }
-                self.page = p;
-                self.exhausted = self.pulls.len() < p * PULL_PAGE;
+    /// A load from page 1. Returns whether `pulls` changed; a failed or cancelled one keeps the list it shows.
+    pub fn apply(&mut self, r: Result<Pages>) -> bool {
+        match r {
+            Ok(p) => {
+                let changed = p.pulls != self.pulls;
+                if changed { self.pulls = p.pulls; }
+                self.next = p.next;
                 self.error = None;
                 self.last_updated = Some(Instant::now());
-                self.loaded_state = Some(load.state.clone());
-                if load.state == "open" && changed { save_cache(repo, self.pulls.clone()); }
                 changed
             }
             Err(e) => {
@@ -103,19 +91,14 @@ impl PullList {
         }
     }
 
-    /// The next page to fetch on scrolling to the end, if there is one: (state, page).
-    pub fn more(&self) -> Option<(String, usize)> {
-        (!self.exhausted).then(|| (self.state.clone(), self.page + 1))
-    }
-
-    pub fn apply_more(&mut self, state: &str, page: usize, r: Result<Vec<PullRequest>>) {
-        if state != self.state || page != self.page + 1 { return; }
+    /// The pages from `from`, asked for on scrolling to the end.
+    pub fn apply_more(&mut self, from: usize, r: Result<Pages>) {
+        if self.next != Some(from) { return; } // reloaded meanwhile
         match r {
-            Ok(next) => {
+            Ok(p) => {
                 let seen: HashSet<i64> = self.pulls.iter().map(|p| p.id).collect();
-                self.exhausted = next.len() < PULL_PAGE;
-                self.pulls.extend(next.into_iter().filter(|p| !seen.contains(&p.id)));
-                self.page += 1;
+                self.pulls.extend(p.pulls.into_iter().filter(|p| !seen.contains(&p.id)));
+                self.next = p.next;
             }
             Err(e) => self.error = e.user_message().or(self.error.take()),
         }
@@ -126,9 +109,9 @@ impl PullList {
         self.pulls.iter().filter(|p| !mine || Some(p.user.login.as_str()) == me).collect()
     }
 
-    /// The window shows the last known open list instantly at launch; the fetch replaces it.
+    /// The window shows the last known open list instantly at launch; the fetch replaces it. Open lists only.
     pub fn restore_cache(&mut self, repo: &RemoteRepo) {
-        if self.state != "open" || !self.pulls.is_empty() { return; }
+        if self.last_updated.is_some() || !self.pulls.is_empty() { return; }
         if let Some(cached) = std::fs::read(cache_path(repo)).ok().and_then(|d| serde_json::from_slice(&d).ok()) { self.pulls = cached; }
     }
 }
@@ -141,7 +124,7 @@ pub fn cache_path(r: &RemoteRepo) -> PathBuf {
 }
 
 /// Off the calling thread, one write after another so an older list never lands last.
-fn save_cache(r: &RemoteRepo, pulls: Vec<PullRequest>) {
+pub fn save_cache(r: &RemoteRepo, pulls: Vec<PullRequest>) {
     use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     let path = cache_path(r);
@@ -224,6 +207,25 @@ pub fn load_detail(client: &Client, repo: &RemoteRepo, n: i64) -> Result<PullDet
         c => c.ok(),
     };
     Ok(PullDetail { pr, reviews, conversation, commits, comments })
+}
+
+/// Blocking. [`load_detail`] and the diff at the same time. `known` is the PR as last seen: only a diff made by local
+/// git depends on its commits, and is made again when the head has moved since.
+pub fn load_with_diff(client: &Client, repo: &RemoteRepo, known: &PullRequest, source: &mut DiffSource, local: &LocalCheckout) -> Result<(PullDetail, Option<Vec<u8>>)> {
+    // Opened by number alone: no commits known yet.
+    if known.head.sha.is_empty() {
+        let d = load_detail(client, repo, known.number)?;
+        let diff = source.fetch(client, repo, &d.pr, local)?;
+        return Ok((d, diff));
+    }
+    let (d, diff) = std::thread::scope(|s| {
+        let diff = s.spawn(|| source.fetch(client, repo, known, local));
+        (load_detail(client, repo, known.number), diff.join().unwrap())
+    });
+    let d = d?;
+    if d.pr.head.sha == known.head.sha { return Ok((d, diff?)); }
+    let again = source.fetch(client, repo, &d.pr, local)?;
+    Ok((d, again.or(diff.ok().flatten())))
 }
 
 /// The PR's diff across polls. Polling: an unchanged diff must not rebuild the table (scroll, selection and
@@ -627,23 +629,59 @@ mod tests {
 
     #[test]
     fn list_apply_keeps_what_it_shows() {
-        // "all": only the open list writes the disk cache, and a test must not touch ~/Library/Caches.
-        let r = RemoteRepo::parse("http://127.0.0.1:1/o/r.git").unwrap();
-        let load = |result| ListLoad { state: "all".into(), result };
-        let mut l = PullList { state: "all".into(), ..Default::default() };
+        let load = |ns: &[i64], next| Ok(Pages { pulls: ns.iter().map(|&n| pr(n)).collect(), next });
+        let mut l = PullList::default();
         assert!(l.should_load_on_show());
-        assert!(l.apply(load(Ok((vec![pr(1)], 1))), &r));
+        assert!(l.apply(load(&[1], Some(7))));
         assert!(!l.should_load_on_show());
-        assert!(!l.apply(load(Ok((vec![pr(1)], 1))), &r)); // unchanged
-        assert!(!l.apply(load(Err(Error::Cancelled)), &r));
+        assert!(!l.apply(load(&[1], Some(7)))); // unchanged
+        assert!(!l.apply(Err(Error::Cancelled)));
         assert!(l.error.is_none() && l.pulls.len() == 1);
-        l.apply(load(Err(Error::msg("offline"))), &r);
-        assert_eq!(l.error.as_deref(), Some("offline"));
-        assert_eq!(l.pulls.len(), 1);
-        assert!(l.more().is_none()); // a short page: exhausted
-        l.state = "closed".into();
-        assert!(!l.apply(load(Ok((vec![], 1))), &r)); // switched mid-flight
-        assert_eq!(l.pulls.len(), 1);
+        l.apply(Err(Error::msg("offline")));
+        assert_eq!((l.error.as_deref(), l.pulls.len()), (Some("offline"), 1));
+        l.apply_more(7, load(&[1, 2], Some(13))); // 1 moved down a page meanwhile
+        assert_eq!((l.pulls.len(), l.next), (2, Some(13)));
+        l.apply_more(7, load(&[3], None)); // not the page it waits for
+        assert_eq!((l.pulls.len(), l.next), (2, Some(13)));
+    }
+
+    /// A mock forge on a thread with `total` PRs, `cap` a page at most; it logs each request line.
+    fn serve(total: usize, cap: usize) -> (Client, RemoteRepo, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", l.local_addr().unwrap());
+        let log = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let lg = log.clone();
+        std::thread::spawn(move || for s in l.incoming() {
+            let mut s = s.unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let line = String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_string();
+            let num = |k: &str| line.split(k).nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok()).unwrap_or(1);
+            let (page, size) = (num("page="), num("limit=").min(cap));
+            let items: Vec<PullRequest> = (1..=total).skip((page - 1) * size).take(size).map(|i| pr(i as i64)).collect();
+            lg.lock().unwrap().push(line);
+            let body = serde_json::to_string(&items).unwrap();
+            let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        });
+        (Client::new(&base, "t", false), RemoteRepo::parse(&format!("{base}/o/r.git")).unwrap(), log)
+    }
+
+    #[test]
+    fn open_list_is_whole_and_closed_stops_after_one_round() {
+        for (total, cap) in [(0, 50), (7, 50), (10, 50), (58, 50), (60, 50), (67, 50), (67, 4), (24, 4)] {
+            let (c, r, _) = serve(total, cap);
+            let p = PullList::fetch(&c, &r, "open", None, 1).unwrap();
+            let numbers: Vec<i64> = p.pulls.iter().map(|p| p.number).collect();
+            assert_eq!(numbers, (1..=total as i64).collect::<Vec<_>>(), "{total} PRs, {cap} a page"); // in order
+            assert_eq!(p.next, None);
+        }
+        let (c, r, log) = serve(100, 50);
+        let first = PullList::fetch(&c, &r, "closed", Some("me"), 1).unwrap();
+        assert_eq!((first.pulls.len(), first.next, log.lock().unwrap().len()), (60, Some(7), 6));
+        assert!(log.lock().unwrap().iter().all(|l| l.contains("poster=me")));
+        let rest = PullList::fetch(&c, &r, "closed", Some("me"), 7).unwrap();
+        assert_eq!((rest.pulls.len(), rest.next), (40, None));
     }
 
     #[test]

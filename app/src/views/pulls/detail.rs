@@ -253,11 +253,10 @@ impl PullDetail {
         cx.notify();
         let cancel = Cancel::new();
         let client = self.client.with_cancel(&cancel);
-        let (repo, n, local, mut source) = (self.repo.clone(), self.pr.number, self.local.clone(), self.source.clone());
+        let (repo, known, local, mut source) = (self.repo.clone(), self.pr.clone(), self.local.clone(), self.source.clone());
         let task = cx.spawn(async move |this, cx| {
             let r = cx.background_executor().spawn(async move {
-                let d = pull::load_detail(&client, &repo, n)?;
-                let diff = source.fetch(&client, &repo, &d.pr, &local)?;
+                let (d, diff) = pull::load_with_diff(&client, &repo, &known, &mut source, &local)?;
                 // Parsed and fingerprinted here, off the main thread; files in tree order so next/prev follows the tree.
                 let parsed = diff.map(|data| {
                     let mut fs = core::parse_bytes(&data);

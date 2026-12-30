@@ -6,8 +6,9 @@
 //!
 //! Loading rules (the Swift app's, see loupe_forge::pull): the list loads on showing when its state changed or it's
 //! older than 30 s; the open list then polls every 60 s, on activation and on ⌘R. A selected PR replaces the list
-//! and stops its poll; going back reloads it at once. Nothing polls while the tab or the worktree isn't showing it,
-//! and leaving cancels what runs. A cancelled request is never an error.
+//! and stops its poll; going back reloads it at once. Nothing polls while the tab isn't showing it. The lists are the
+//! repository's: every worktree shows the same ones, and a load goes on when the worktree or the tab changes (the
+//! server does the work anyway); only asking for another list cancels it. A cancelled request is never an error.
 pub mod avatar;
 mod conversation;
 mod detail;
@@ -25,8 +26,7 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px, uniform_list,
     component::{input::{Input, InputEvent, InputState}, tooltip::Tooltip},
 };
-use loupe_forge::client::PULL_PAGE;
-use loupe_forge::pull::{DetailCache, ListLoad, LocalCheckout, PullList};
+use loupe_forge::pull::{self, DetailCache, LocalCheckout, PullList};
 use loupe_forge::{Cancel, Client, PullRequest, RemoteRepo};
 
 use crate::shell::keys::OpenSettings;
@@ -38,14 +38,27 @@ use detail::{DetailEvent, PullDetail};
 #[derive(Clone)]
 struct Ctx { path: String, remote: RemoteRepo, client: Client, local: LocalCheckout, me: Option<String>, branch: Option<String> }
 
-struct Load { path: String, state: String, cancel: Cancel, _task: Task<()> }
+impl Ctx {
+    /// The repository as this account sees it: what its worktrees share.
+    fn repo_key(&self) -> String { format!("{} {}", self.me.as_deref().unwrap_or(""), self.remote.key()) }
+}
+
+/// Which list: the repository ([`Ctx::repo_key`]), "open" | "closed" | "all", and the author the server filters by.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ListKey { repo: String, state: String, poster: Option<String> }
+
+struct Load { key: ListKey, cancel: Cancel, _task: Task<()> }
 
 pub struct PullsView {
     app: Entity<AppModel>,
     focus: FocusHandle,
     model: Option<(Entity<WorktreeModel>, Subscription)>,
-    /// Per worktree, as the Swift app kept one PullListModel per worktree model: switching keeps each list.
-    lists: HashMap<String, PullList>,
+    /// Shared by a repository's worktrees; Open / Closed / All each keep theirs.
+    lists: HashMap<ListKey, PullList>,
+    /// Repository → the picked state ("open" unless set).
+    states: HashMap<String, String>,
+    /// Worktree → the PR open in it.
+    selected: HashMap<String, i64>,
     /// The opened PRs of the shown worktree; a worktree switch lets go of them (Model.swift's releaseHeavyState).
     details: DetailCache<(Entity<PullDetail>, Subscription)>,
     details_of: Option<String>,
@@ -58,32 +71,6 @@ pub struct PullsView {
     clock: Option<Task<()>>,
     shown: Option<String>,
     _subs: Vec<Subscription>,
-}
-
-/// The list's pages: the open list whole, closed / all just page 1. A server whose page is smaller than ours
-/// (Forgejo MAX_RESPONSE_ITEMS under 50) still gives the whole open list: the Swift app stopped after its first,
-/// short page (FLOWS.md §14).
-fn fetch_list(client: &Client, repo: &RemoteRepo, state: &str) -> ListLoad {
-    let result = (|| {
-        let mut all = client.pulls(repo, state, 1)?;
-        let mut p = 1;
-        if state == "open" {
-            let mut size = PULL_PAGE;
-            let mut last = all.len();
-            while last > 0 && (last == size || (p == 1 && last < size)) {
-                let next = client.pulls(repo, state, p + 1)?;
-                if p == 1 && last < size { size = last }
-                let seen: HashSet<i64> = all.iter().map(|x| x.id).collect();
-                let fresh: Vec<PullRequest> = next.into_iter().filter(|x| !seen.contains(&x.id)).collect();
-                if fresh.is_empty() { break }
-                last = fresh.len();
-                all.extend(fresh);
-                p += 1;
-            }
-        }
-        Ok((all, p))
-    })();
-    ListLoad { state: state.into(), result }
 }
 
 impl PullsView {
@@ -101,7 +88,7 @@ impl PullsView {
         ];
         let mine = loupe_forge::settings::shared().bool("pullsMine");
         let mut v = Self {
-            app, focus: cx.focus_handle(), model: None, lists: HashMap::new(), details: DetailCache::default(), details_of: None,
+            app, focus: cx.focus_handle(), model: None, lists: HashMap::new(), states: HashMap::new(), selected: HashMap::new(), details: DetailCache::default(), details_of: None,
             mine, filter, load: None, again: false, more: None, poll: None, clock: None, shown: None, _subs: subs,
         };
         v.sync(window, cx);
@@ -119,14 +106,31 @@ impl PullsView {
         Some(Ctx { path, remote, client, local, me, branch: m.state.branch.clone() })
     }
 
-    fn list(&mut self, path: &str) -> &mut PullList { self.lists.entry(path.to_string()).or_default() }
+    /// The list to show. "Opened by me" asks the server for closed / all, which run to thousands: filtering pages of
+    /// everyone's here would walk them all for one screen. The open list is loaded whole and filtered here.
+    fn key(&self, c: &Ctx) -> ListKey {
+        let repo = c.repo_key();
+        let state = self.states.get(&repo).cloned().unwrap_or_else(|| "open".into());
+        let poster = c.me.clone().filter(|_| self.mine && state != "open" && !c.client.github);
+        ListKey { repo, state, poster }
+    }
 
-    /// The shown worktree's list length (the stress driver waits for the whole open list).
-    pub fn list_count(&self) -> usize { self.shown.as_ref().and_then(|p| self.lists.get(p)).map_or(0, |l| l.pulls.len()) }
+    fn list(&mut self, k: &ListKey) -> &mut PullList { self.lists.entry(k.clone()).or_default() }
+
+    /// A PR any of the repository's lists has.
+    fn find(&self, c: &Ctx, n: i64) -> Option<PullRequest> {
+        let repo = c.repo_key();
+        self.lists.iter().filter(|(k, _)| k.repo == repo).find_map(|(_, l)| l.pulls.iter().find(|p| p.number == n)).cloned()
+    }
+
+    /// The shown list's length (the stress driver waits for the whole open list).
+    pub fn list_count(&self, cx: &gpui_kit::App) -> usize {
+        self.shown.as_ref().and_then(|_| self.lists.get(&self.key(&self.ctx(cx)?))).map_or(0, |l| l.pulls.len())
+    }
 
     fn selected_detail(&self) -> Option<Entity<PullDetail>> {
-        let n = self.lists.get(self.shown.as_ref()?)?.selected?;
-        self.details.details.get(&n).map(|(d, _)| d.clone())
+        let n = self.selected.get(self.shown.as_ref()?)?;
+        self.details.details.get(n).map(|(d, _)| d.clone())
     }
 
     /// Follows the selection, the tab and the account: starts what a newly shown list needs, stops what nothing
@@ -159,15 +163,16 @@ impl PullsView {
         self.details_of = Some(c.path.clone());
         // Swift's filter is the list view's own @State: another worktree or tab builds a new view with an empty one.
         if !self.filter.read(cx).value().is_empty() { self.filter.update(cx, |s, cx| s.set_value("", window, cx)) }
-        let list = self.list(&c.path);
-        list.restore_cache(&c.remote); // instant list from the last session; the fetch replaces it
-        let load = list.should_load_on_show();
+        let key = self.key(c);
+        let list = self.list(&key);
+        if key.state == "open" { list.restore_cache(&c.remote) } // instant list from the last session; the fetch replaces it
+        let load = list.should_load_on_show() && self.load.as_ref().is_none_or(|l| l.key != key);
         // Back on a worktree whose open PR was dropped (another worktree showed meanwhile): it comes back on that PR,
         // as in Swift, rather than a list whose selection blocks every load.
-        if let Some(n) = list.selected && self.selected_detail().is_none() {
-            match self.list(&c.path).pulls.iter().find(|p| p.number == n).cloned() {
+        if let Some(&n) = self.selected.get(&c.path) && self.selected_detail().is_none() {
+            match self.find(c, n) {
                 Some(pr) => return self.open(pr, window, cx),
-                None => self.list(&c.path).selected = None,
+                None => { self.selected.remove(&c.path); }
             }
         }
         if let Some(d) = self.selected_detail() {
@@ -185,8 +190,6 @@ impl PullsView {
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.poll = None;
         self.clock = None;
-        if let Some(l) = self.load.take() { l.cancel.cancel() }
-        if let Some((c, _)) = self.more.take() { c.cancel() }
         if let Some(d) = self.selected_detail() { d.update(cx, |d, cx| d.hide(cx)) }
     }
 
@@ -195,8 +198,7 @@ impl PullsView {
         self.poll = Some(cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(loupe_forge::pull::POLL).await;
             let alive = this.update(cx, |v, cx| {
-                let Some(p) = v.shown.clone() else { return };
-                if v.list(&p).state == "open" { v.load(cx) }
+                if v.ctx(cx).is_some_and(|c| v.key(&c).state == "open") { v.load(cx) }
             });
             if alive.is_err() { return }
         }));
@@ -211,34 +213,33 @@ impl PullsView {
         }
     }
 
-    /// One load per state at a time; asked again meanwhile, it runs once more after. A load of a state no longer
-    /// shown is stopped.
+    /// One load at a time; asked for the same list meanwhile, it runs once more after. Another list's load is
+    /// stopped.
     fn load(&mut self, cx: &mut Context<Self>) {
         let Some(c) = self.ctx(cx) else { return };
-        let list = self.list(&c.path);
-        if list.selected.is_some() { return }
-        let state = list.state.clone();
+        if self.selected.contains_key(&c.path) { return }
+        let key = self.key(&c);
         if let Some(l) = &self.load {
-            if l.path == c.path && l.state == state { self.again = true; return }
+            if l.key == key { self.again = true; return }
             l.cancel.cancel();
         }
         self.again = false;
         let cancel = Cancel::new();
         let client = c.client.with_cancel(&cancel);
-        let (repo, st, path) = (c.remote.clone(), state.clone(), c.path.clone());
+        let (repo, k) = (c.remote.clone(), key.clone());
         let task = cx.spawn(async move |this, cx| {
-            let r2 = repo.clone();
-            let r = cx.background_executor().spawn(async move { fetch_list(&client, &r2, &st) }).await;
+            let (r2, k2) = (repo.clone(), k.clone());
+            let r = cx.background_executor().spawn(async move { PullList::fetch(&client, &r2, &k2.state, k2.poster.as_deref(), 1) }).await;
             this.update(cx, |v, cx| {
                 v.load = None;
-                let list = v.list(&path);
-                list.apply(r, &repo);
-                if std::mem::take(&mut v.again) && v.shown.as_deref() == Some(path.as_str()) { v.load(cx) }
+                let list = v.list(&k);
+                if list.apply(r) && k.state == "open" { pull::save_cache(&repo, list.pulls.clone()) }
+                if std::mem::take(&mut v.again) && v.shown.is_some() { v.load(cx) }
                 if v.shown.is_some() { v.tick(cx) }
                 cx.notify();
             }).ok();
         });
-        self.load = Some(Load { path: c.path, state, cancel, _task: task });
+        self.load = Some(Load { key, cancel, _task: task });
         cx.notify();
     }
 
@@ -247,14 +248,15 @@ impl PullsView {
     fn load_more(&mut self, cx: &mut Context<Self>) {
         let Some(c) = self.ctx(cx) else { return };
         if self.load.is_some() || self.more.is_some() { return }
-        let Some((state, page)) = self.list(&c.path).more() else { return };
+        let key = self.key(&c);
+        let Some(page) = self.list(&key).next else { return };
         let cancel = Cancel::new();
         let client = c.client.with_cancel(&cancel);
-        let (repo, path) = (c.remote.clone(), c.path.clone());
+        let repo = c.remote.clone();
         let task = cx.spawn(async move |this, cx| {
-            let st = state.clone();
-            let r = cx.background_executor().spawn(async move { client.pulls(&repo, &st, page) }).await;
-            this.update(cx, |v, cx| { v.more = None; v.list(&path).apply_more(&state, page, r); cx.notify() }).ok();
+            let k = key.clone();
+            let r = cx.background_executor().spawn(async move { PullList::fetch(&client, &repo, &k.state, k.poster.as_deref(), page) }).await;
+            this.update(cx, |v, cx| { v.more = None; v.list(&key).apply_more(page, r); cx.notify() }).ok();
         });
         self.more = Some((cancel, task));
         cx.notify();
@@ -268,30 +270,33 @@ impl PullsView {
         }));
     }
 
-    fn set_state(&mut self, s: &str, cx: &mut Context<Self>) {
-        let Some(p) = self.shown.clone() else { return };
-        let list = self.list(&p);
-        if list.state == s { return }
-        list.state = s.into();
-        // The old state's PRs go: under the new picker value they'd read as its result, and a failed load would
-        // leave them there with the error hidden (FLOWS.md §14).
-        list.pulls.clear();
-        list.error = None;
-        if let Some((c, _)) = self.more.take() { c.cancel() }
-        self.load(cx);
+    pub fn set_state(&mut self, s: &str, cx: &mut Context<Self>) {
+        let Some(c) = self.ctx(cx) else { return };
+        if self.key(&c).state == s { return }
+        self.states.insert(c.repo_key(), s.into());
+        self.list_changed(cx);
     }
 
-    fn set_mine(&mut self, on: bool, cx: &mut Context<Self>) {
+    /// Another list shows: what it had at once, loaded again unless that's fresh.
+    fn list_changed(&mut self, cx: &mut Context<Self>) {
+        if let Some((c, _)) = self.more.take() { c.cancel() }
+        let Some(c) = self.ctx(cx) else { return };
+        let key = self.key(&c);
+        if self.list(&key).should_load_on_show() { self.load(cx) }
+        cx.notify();
+    }
+
+    pub fn set_mine(&mut self, on: bool, cx: &mut Context<Self>) {
         self.mine = on;
         loupe_forge::settings::shared().set_bool("pullsMine", on);
-        cx.notify();
+        self.list_changed(cx);
     }
 
     // MARK: Opening a PR
 
     fn detail(&mut self, c: &Ctx, pr: PullRequest, window: &mut Window, cx: &mut Context<Self>) -> Entity<PullDetail> {
         let n = pr.number;
-        let selected = self.list(&c.path).selected;
+        let selected = self.selected.get(&c.path).copied();
         if let Some((d, _)) = self.details.details.get(&n) { let d = d.clone(); self.details.get_or_insert_with(n, selected, || unreachable!()); return d }
         let d = cx.new(|cx| PullDetail::new(self.app.clone(), c.path.clone(), pr, c.client.clone(), c.remote.clone(), c.local.clone(), window, cx));
         let sub = cx.subscribe_in(&d, window, |v, d, e: &DetailEvent, w, cx| match e {
@@ -310,10 +315,8 @@ impl PullsView {
     fn open(&mut self, pr: PullRequest, window: &mut Window, cx: &mut Context<Self>) {
         let Some(c) = self.ctx(cx) else { return };
         let n = pr.number;
-        if let Some(l) = self.load.take() { l.cancel.cancel() }
-        if let Some((m, _)) = self.more.take() { m.cancel() }
         self.poll = None;
-        self.list(&c.path).selected = Some(n);
+        self.selected.insert(c.path.clone(), n);
         let d = self.detail(&c, pr, window, cx);
         // The list's filter field had the keys; the detail takes them (⌘[, ⇧⌘V, ⌥↓).
         d.update(cx, |d, cx| { d.show(cx); d.focus(window, cx) });
@@ -324,9 +327,9 @@ impl PullsView {
     fn open_pull(&mut self, worktree: &str, n: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.sync(window, cx);
         let Some(c) = self.ctx(cx).filter(|c| c.path == worktree) else { return };
-        if self.list(&c.path).selected == Some(n) { return }
+        if self.selected.get(&c.path) == Some(&n) { return }
         if let Some(d) = self.selected_detail() { d.update(cx, |d, cx| d.hide(cx)) }
-        let pr = self.list(&c.path).pulls.iter().find(|p| p.number == n).cloned()
+        let pr = self.find(&c, n)
             .or_else(|| self.details.details.get(&n).map(|(d, _)| d.read(cx).pr.clone()))
             .unwrap_or(PullRequest { number: n, state: "open".into(), title: format!("#{n}"), ..Default::default() });
         self.open(pr, window, cx);
@@ -336,7 +339,7 @@ impl PullsView {
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(p) = self.shown.clone() else { return };
         if let Some(d) = self.selected_detail() { d.update(cx, |d, cx| d.hide(cx)) }
-        self.list(&p).selected = None;
+        self.selected.remove(&p);
         self.details.trim(None);
         self.app.update(cx, |a, cx| a.set_controls(Tab::Pulls, DiffControls::default(), cx));
         self.load(cx);
@@ -382,7 +385,8 @@ impl PullsView {
         let q = self.filter.read(cx).value().to_string();
         let ql = q.to_lowercase();
         let mine = self.mine;
-        let list = self.lists.entry(c.path.clone()).or_default().clone();
+        let key = self.key(c);
+        let list = self.list(&key).clone();
         // Opened by me only means something with a username: without one it can't hide everything (FLOWS.md §14).
         let visible: Vec<&PullRequest> = list.pulls.iter()
             .filter(|p| !mine || c.me.as_ref().is_none_or(|me| p.user.login.eq_ignore_ascii_case(me)))
@@ -405,11 +409,12 @@ impl PullsView {
         if !rows.is_empty() && !rest.is_empty() { rows.push(Row::Header("All")) }
         rows.extend(rest.iter().map(|p| Row::Pull((*p).clone(), false)));
         if self.more.is_some() { rows.push(Row::More) }
-        let loading = self.load.as_ref().is_some_and(|l| l.path == c.path);
-        let wants_more = list.state != "open" && list.more().is_some() && !loading;
+        let loading = self.load.as_ref().is_some_and(|l| l.key == key);
+        // Not after a failure: each render would ask again at once. A refresh clears it.
+        let wants_more = list.next.is_some() && list.error.is_none() && !loading;
         // PC-05 / PR-19: pr_create's rule (the forge's open PR for the branch, merged excluded), once per HEAD.
         let can_create = self.model.as_ref().map(|m| m.0.clone()).is_some_and(|m| crate::views::pr_create::can_create(&m, cx));
-        let state_ix = match list.state.as_str() { "closed" => 1, "all" => 2, _ => 0 };
+        let state_ix = match key.state.as_str() { "closed" => 1, "all" => 2, _ => 0 };
         let this = cx.entity();
         let me_tip: SharedString = c.me.as_ref().map_or("Add a Forgejo account to filter by author".into(), |m| format!("Only pull requests opened by {m}")).into();
         let (wt, app, branch) = (c.path.clone(), self.app.clone(), c.branch.clone().unwrap_or_default());
@@ -454,9 +459,8 @@ impl PullsView {
             let n = rows.len();
             let rows = std::rc::Rc::new(rows);
             let this = cx.entity();
-            // Keyed by worktree: another worktree's list starts at the top, as Swift's rebuilt view does, not at the
-            // offset the last one was scrolled to.
-            uniform_list(SharedString::from(format!("pr-list-{}", c.path)), n, move |range, _, cx| {
+            // Keyed by list: another one starts at the top, not at the offset the last one was scrolled to.
+            uniform_list(SharedString::from(format!("pr-list-{} {} {}", key.repo, key.state, key.poster.is_some())), n, move |range, _, cx| {
                 if wants_more && range.end + 3 >= n {
                     let t = this.downgrade();
                     cx.defer(move |cx| { t.update(cx, |v, cx| v.load_more(cx)).ok(); });
@@ -503,43 +507,5 @@ impl Render for PullsView {
             }
             None => root.child(ui::empty_state("unplug", "No Remote", "This repository has no remote that looks like a Forgejo or GitHub repo.")).into_any_element(),
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A mock forge on a thread: answers `pulls?page=N` with `pages[N-1]` PRs (the server's own page size).
-    fn serve(pages: Vec<usize>) -> String {
-        use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        std::thread::spawn(move || {
-            let mut id = 0;
-            for s in l.incoming() {
-                let mut s = s.unwrap();
-                let mut buf = [0u8; 4096];
-                let n = s.read(&mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let page: usize = req.split("page=").nth(1).and_then(|r| r.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()).unwrap_or(1);
-                let count = pages.get(page - 1).copied().unwrap_or(0);
-                let items: Vec<String> = (0..count).map(|_| { id += 1; format!(r#"{{"id":{id},"number":{id},"title":"t","state":"open","user":{{"login":"a"}},"head":{{"ref":"h","sha":"s"}},"base":{{"ref":"main","sha":"b"}},"html_url":"","updated_at":""}}"#) }).collect();
-                let body = format!("[{}]", items.join(","));
-                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
-            }
-        });
-        format!("http://{addr}")
-    }
-
-    #[test]
-    fn open_list_pages_past_a_server_capped_below_fifty() {
-        let base = serve(vec![30, 30, 7]);
-        let client = Client::new(&base, "t", false);
-        let repo = RemoteRepo::parse(&format!("{base}/o/r.git")).unwrap();
-        assert_eq!(fetch_list(&client, &repo, "open").result.unwrap().0.len(), 67);
-        let base = serve(vec![12]);
-        let client = Client::new(&base, "t", false);
-        assert_eq!(fetch_list(&client, &repo, "open").result.unwrap().0.len(), 12);
     }
 }

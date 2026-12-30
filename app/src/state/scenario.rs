@@ -312,7 +312,7 @@ impl Run {
     async fn open_pulls(&self, cx: &mut AsyncApp) {
         self.select(cx, &self.big, Tab::Pulls).await;
         let Some(p) = self.view::<PullsView>(cx, 2) else { return };
-        self.wait(cx, "pull list", 90., move |_, cx| p.read(cx).list_count() >= 100).await;
+        self.wait(cx, "pull list", 90., move |_, cx| p.read(cx).list_count(cx) >= 100).await;
     }
 
     async fn open_pull(&self, cx: &mut AsyncApp, number: u64, settle: f64) {
@@ -346,7 +346,7 @@ impl Run {
         self.open_pulls(cx).await;
         let Some((client, remote)) = self.client(cx) else { return self.mark("merge-no-open-pr") };
         let (c, r) = (client.clone(), remote.clone());
-        let open = cx.background_executor().spawn(async move { c.pulls(&r, "open", 1) }).await.unwrap_or_default();
+        let open = cx.background_executor().spawn(async move { c.pulls(&r, "open", None, 1, loupe_forge::client::PULL_PAGE) }).await.unwrap_or_default();
         let Some(pr) = self.s.prs.iter().find_map(|&k| open.iter().find(|p| p.number as u64 == k).cloned()) else { return self.mark("merge-no-open-pr") };
         let n = pr.number;
         self.open_pull(cx, n as u64, 4.).await;

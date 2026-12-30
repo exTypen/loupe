@@ -37,6 +37,8 @@ fn agent() -> &'static ureq::Agent {
             // GitHub answers a log request with a 302 to a signed blob URL, which must not receive the token.
             .redirect_auth_headers(ureq::config::RedirectAuthHeaders::SameHost)
             .timeout_connect(Some(Duration::from_secs(15)))
+            // The PR list's pages are asked for in parallel (3 by default: the rest would shake hands again each time).
+            .max_idle_connections_per_host(8)
             .timeout_recv_response(Some(Duration::from_secs(60)))
             .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
             .build()
@@ -218,10 +220,12 @@ impl Client {
     }
 
     /// One page, server default order (= the web UI's, newest first). Closed lists run to thousands; never fetch
-    /// them all.
-    pub fn pulls(&self, r: &RemoteRepo, state: &str, page: usize) -> Result<Vec<PullRequest>> {
-        let mut q = self.paged(page, PULL_PAGE);
+    /// them all. `poster` keeps one author's (Forgejo and Gitea; GitHub and old servers ignore it, so filter the
+    /// answer too).
+    pub fn pulls(&self, r: &RemoteRepo, state: &str, poster: Option<&str>, page: usize, size: usize) -> Result<Vec<PullRequest>> {
+        let mut q = self.paged(page, size);
         q.push(("state", state.into()));
+        if let Some(p) = poster { q.push(("poster", p.into())) }
         let list: Vec<PullRequest> = self.get(&format!("{}/pulls", Self::repo(r)), &q)?;
         Ok(list.into_iter().map(PullRequest::normalized).collect())
     }
@@ -578,9 +582,9 @@ impl Client {
             let list: Vec<PullRequest> = self.get(&p, &[("state", "open".into()), ("head", format!("{}:{branch}", r.owner))])?;
             return Ok(list.into_iter().next());
         }
-        // Forgejo's list has no head filter; the open list is the short one. A fork's PR can share the branch name
-        // (patch-1), so only a head in this same repository counts.
-        let list: Vec<HeadOnly> = self.get_all(&p, &[("state", "open".into())])?;
+        // `head` saves the server building the whole open list (seconds, once per worktree); servers that don't know it
+        // ignore it. A fork's PR can share the branch name (patch-1), so only a head in this same repository counts.
+        let list: Vec<HeadOnly> = self.get_all(&p, &[("state", "open".into()), ("head", branch.into())])?;
         match same_repo_pull(&list, branch) {
             Some(n) => self.pull(r, n).map(Some),
             None => Ok(None),
@@ -809,7 +813,7 @@ mod live {
         let c = client();
         let vscode = RemoteRepo::parse("https://github.com/microsoft/vscode").unwrap();
         assert!(!c.me().unwrap().login.is_empty());
-        assert_eq!(c.pulls(&vscode, "closed", 1).unwrap().len(), PULL_PAGE);
+        assert_eq!(c.pulls(&vscode, "closed", None, 1, PULL_PAGE).unwrap().len(), PULL_PAGE);
         let pr = c.pull(&vscode, 280236).unwrap();
         assert_eq!(pr.number, 280236);
         let reviews = c.reviews(&vscode, 280236).unwrap();

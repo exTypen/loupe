@@ -148,6 +148,7 @@ fn main() {
         ("worktree_and_branch_switch", worktree_and_branch_switch),
         ("merge_conflict_resolve", merge_conflict_resolve),
         ("pull_request_review", pull_request_review),
+        ("pull_list_is_the_repositorys", pull_list_is_the_repositorys),
         ("settings_toggles", settings_toggles),
         ("sidebar_slide_toggle", sidebar_slide_toggle),
         ("quick_switcher", quick_switcher),
@@ -293,7 +294,7 @@ fn merge_conflict_resolve(t: &mut T) {
 fn pull_request_review(t: &mut T) {
     t.press("cmd-3");
     let p = t.pulls();
-    t.wait("the PR list", |t| t.cx.read_entity(&p, |p, _| p.list_count() == 1));
+    t.wait("the PR list", |t| t.cx.read_entity(&p, |p, cx| p.list_count(cx) == 1));
     t.shot("pulls");
     let app = t.fx.app.clone();
     t.cx.update_entity(&t.app.clone(), |a, cx| a.emit(loupe_app::state::AppEvent::OpenPull { worktree: app.clone(), number: 7 }, cx));
@@ -329,6 +330,28 @@ fn pull_request_review(t: &mut T) {
     assert_eq!(t.forge.state.lock().unwrap().comments[1]["body"], "Ship it");
     assert!(t.forge.requests().iter().any(|r| r.starts_with("POST ") && r.contains("/issues/7/comments")));
     t.shot("pr-conversation");
+}
+
+/// The PR list belongs to the repository: another worktree shows it at once, without asking the forge again. Closed
+/// "Opened by me" is filtered by the server, and going back to Open shows what it had.
+fn pull_list_is_the_repositorys(t: &mut T) {
+    t.press("cmd-3");
+    let p = t.pulls();
+    let count = |t: &T| t.cx.read_entity(&p, |p, cx| p.list_count(cx));
+    let asked = |t: &T, what: &str| t.forge.requests().iter().filter(|r| r.contains("/pulls?") && r.contains("limit=10&") && r.contains(what)).count();
+    t.wait("the PR list", |t| count(t) == 1);
+    let before = asked(t, "state=open");
+    t.press("alt-cmd-2");
+    let feature = t.fx.feature.clone();
+    t.wait("feature's remote", |t| t.model(&feature).is_some_and(|m| t.cx.read_entity(&m, |m, _| m.remote_detected)));
+    t.settle();
+    assert_eq!((count(t), asked(t, "state=open")), (1, before), "the same list, not loaded again");
+
+    t.cx.update_entity(&p, |p, cx| { p.set_mine(true, cx); p.set_state("closed", cx) });
+    t.wait("the closed list", |t| asked(t, "state=closed") > 0 && count(t) == 0);
+    assert_eq!(asked(t, "state=closed"), asked(t, "state=closed&poster=alice"));
+    t.cx.update_entity(&p, |p, cx| p.set_state("open", cx));
+    assert_eq!((count(t), asked(t, "state=open")), (1, before));
 }
 
 /// ⌘, opens Settings (a second window): its tab and Appearance persist; the toolbar's Full mode persists.
