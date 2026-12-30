@@ -364,6 +364,45 @@ pub(crate) fn open_in(bundle: &str, path: &str) {
     let _ = std::process::Command::new("/usr/bin/open").args(["-b", bundle, path]).spawn();
 }
 
+/// Editors Loupe knows how to open a file in: (name, bundle id).
+const EDITORS: &[(&str, &str)] = &[
+    ("Zed", "dev.zed.Zed"), ("VS Code", "com.microsoft.VSCode"), ("Cursor", "com.todesktop.230313mzl4w4u92"),
+    ("Windsurf", "com.exafunction.windsurf"), ("Xcode", "com.apple.dt.Xcode"), ("Sublime Text", "com.sublimetext.4"),
+    ("RustRover", "com.jetbrains.rustrover"), ("WebStorm", "com.jetbrains.WebStorm"), ("GoLand", "com.jetbrains.goland"),
+    ("IntelliJ IDEA", "com.jetbrains.intellij"), ("PyCharm", "com.jetbrains.pycharm"), ("Android Studio", "com.google.android.studio"),
+    ("Nova", "com.panic.Nova"), ("TextMate", "com.macromates.TextMate"),
+];
+
+/// The installed ones. Launch Services answers from its database, no process: this runs while a PR's header renders.
+pub(crate) fn installed_editors() -> &'static [(&'static str, &'static str)] {
+    static FOUND: std::sync::OnceLock<Vec<(&'static str, &'static str)>> = std::sync::OnceLock::new();
+    FOUND.get_or_init(|| EDITORS.iter().copied().filter(|(_, b)| is_installed(b)).collect())
+}
+
+fn is_installed(bundle: &str) -> bool {
+    use objc2::{class, msg_send, runtime::AnyObject};
+    let Ok(id) = std::ffi::CString::new(bundle) else { return false };
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let id: *mut AnyObject = msg_send![class!(NSString), stringWithUTF8String: id.as_ptr()];
+        let ws: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let url: *mut AnyObject = msg_send![ws, URLForApplicationWithBundleIdentifier: id];
+        !url.is_null()
+    })
+}
+
+/// The editor to open files in: the last one picked if it's still installed, else the first installed.
+pub(crate) fn default_editor() -> Option<(&'static str, &'static str)> {
+    let all = installed_editors();
+    let last = loupe_forge::settings::shared().string("openWithEditor");
+    all.iter().copied().find(|(_, b)| Some(*b) == last.as_deref()).or_else(|| all.first().copied())
+}
+
+/// Opens `path` in the editor and remembers it as the default.
+pub(crate) fn open_in_editor(bundle: &str, path: &str) {
+    loupe_forge::settings::shared().set_string("openWithEditor", bundle);
+    open_in(bundle, path);
+}
+
 const SIDEBAR_WIDTH: f32 = 260.;
 const SIDEBAR_SLIDE: Duration = Duration::from_millis(260);
 
@@ -558,5 +597,14 @@ impl WorktreeModel {
         self.perform("Reverting", move |p| UndoStack::for_path(p).run(
             Some(Recipe::Reset(Reset { offer_revert: true, ..Reset::new(label) })),
             || loupe_core::history::revert_sha(p, &sha)), cx)
+    }
+}
+
+#[cfg(test)]
+mod editor_tests {
+    #[test]
+    fn launch_services_knows_what_is_installed() {
+        assert!(super::is_installed("com.apple.finder"));
+        assert!(!super::is_installed("dev.extypen.no-such-app"));
     }
 }

@@ -1037,6 +1037,38 @@ impl PullDetail {
     /// The file header's extras: Full mode's back / forward / outline, then the Viewed checkbox or "Unchanged".
     fn file_header_actions(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement { self.header_extras(cx) }
 
+    /// The repository's worktree that has the PR's head checked out (its branch, else its commit): the PR's files are
+    /// there. The one the list was opened from when none has.
+    fn checkout(&self, cx: &App) -> String {
+        let a = self.app.read(cx);
+        let all = a.worktrees_of(a.repo_containing(&self.worktree).unwrap_or(&self.worktree));
+        all.iter().find(|w| w.branch.as_ref() == Some(&self.pr.head.ref_)).or_else(|| all.iter().find(|w| w.head == self.pr.head.sha))
+            .map_or_else(|| self.worktree.clone(), |w| w.path.clone())
+    }
+
+    /// "Open in <editor>" for the file in this worktree's checkout (the last pick is the default), with a menu of
+    /// the installed editors. Nothing when none is installed or the file isn't in the checkout.
+    fn open_with(&self, path: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (name, bundle) = crate::shell::default_editor()?;
+        let abs = std::path::Path::new(&self.checkout(cx)).join(path);
+        if !abs.exists() { return None }
+        let abs = abs.to_string_lossy().into_owned();
+        let a = abs.clone();
+        let w = cx.weak_entity();
+        Some(div().flex().items_center()
+            .child(Button::new("pr-open-with").ghost().small().label(format!("Open in {name}")).tooltip("Open this file from the worktree")
+                .on_click(move |_, _, _| crate::shell::open_in_editor(bundle, &a)))
+            .child(Button::new("pr-open-with-menu").ghost().small().label("⌄").tooltip("Choose the editor")
+                .dropdown_menu(move |mut menu, _, _| {
+                    for (n, b) in crate::shell::installed_editors().iter().copied() {
+                        let (p, w) = (abs.clone(), w.clone());
+                        menu = menu.item(PopupMenuItem::new(n).on_click(move |_, _, cx| { crate::shell::open_in_editor(b, &p); w.update(cx, |_, cx| cx.notify()).ok(); }));
+                    }
+                    menu
+                }))
+            .into_any_element())
+    }
+
     fn header_extras(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(path) = self.selected() else { return div().into_any_element() };
         let changed = self.file(&path).is_some();
@@ -1048,7 +1080,9 @@ impl PullDetail {
         let p = path.clone();
         let md = crate::views::changes::is_markdown(&path) && self.file(&path).is_none_or(|f| f.new_path.is_some());
         let preview = md && loupe_forge::settings::shared().bool("markdownPreview");
+        let open_with = self.open_with(&path, cx);
         div().flex().items_center().gap_2()
+            .children(open_with)
             .when(md, |d| d.child(div().id("pr-md-preview").flex().items_center().gap_1().cursor_pointer().text_size(px(12.)).text_color(theme::text_muted())
                 .on_click(cx.listener(move |_, _, _, cx| { loupe_forge::settings::shared().set_bool("markdownPreview", !preview); cx.notify() }))
                 .child(ui::icon(if preview { "square-check" } else { "square" }).size(px(13.)).text_color(if preview { theme::blue() } else { theme::text_muted() }))
