@@ -1,0 +1,38 @@
+{
+  "label": "0.10.3",
+  "commit": "43973b2",
+  "machine": "Apple M5 Pro",
+  "benches": {
+    "diff_open_150k": {
+      "measurement": "foreground-instructions",
+      "instructions": 263034122,
+      "wall_ns": 15118000,
+      "peak_phys_footprint": 264209200
+    },
+    "diff_scroll_150k": {
+      "measurement": "foreground-instructions",
+      "instructions": 53211373,
+      "wall_ns": 3826000
+    },
+    "tab_switch": {
+      "measurement": "foreground-instructions",
+      "instructions": 6308232,
+      "wall_ns": 361077
+    },
+    "history_open_20k": {
+      "measurement": "instructions",
+      "instructions": 1475393788,
+      "wall_ns": 112837000
+    },
+    "changes_open_5k": {
+      "measurement": "instructions",
+      "instructions": 1081464986,
+      "wall_ns": 239386000
+    },
+    "merge_editor_large": {
+      "measurement": "instructions",
+      "instructions": 1914109530,
+      "wall_ns": 122735000
+    }
+  }
+}
