@@ -11,8 +11,8 @@ python3 -m http.server 8000 -d site    # then open http://localhost:8000
   hero points at positions in `review.webp`, given in the app's points by `data-x`/`data-l` and `data-y` on the
   `.spots` buttons.
 - **Logo**: the inline SVG in the header and the footer, `assets/icon.svg` (favicon), `assets/og.png`.
-- **Before publishing**: add the site's address as `<link rel="canonical">` and `og:url`, and make `og:image` an
-  absolute URL.
+- **Address**: `https://loupe.extypen.me`, written in the canonical link, `og:url` and `og:image`.
+- **Deploy**: this folder is the whole site, with no build command. On Cloudflare Pages the output directory is `site`.
 - **Numbers** come from `docs/PERFORMANCE.md`. Update the page when they change.
 
 The provider marks come from Simple Icons (CC0).
