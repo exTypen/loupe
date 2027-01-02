@@ -136,6 +136,19 @@ section{padding-top:clamp(88px,11vw,152px)}
 .c-forge .back{width:170%;left:-44%;top:-26%;opacity:.4}
 .c-forge .front{width:min(440px,84%);right:28px;top:50%;translate:0 -50%;border-radius:12px;box-shadow:0 24px 50px rgb(0 0 0/.6)}
 
+.hosts{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:16px 40px;margin-top:16px;padding:24px 28px;border-radius:22px;background:var(--card)}
+.hosts h3{font-size:18px}
+.hosts ul{display:flex;flex-wrap:wrap;gap:14px 40px}
+.hosts li{display:flex;align-items:center;gap:10px;font-weight:600;font-size:18px}
+.hosts svg{width:24px;height:24px}
+
+/* overview */
+.brief{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(32px,5vw,72px);align-items:center}
+.brief h2{font-size:clamp(32px,4.2vw,50px)}
+.brief .lead{margin-top:20px;color:var(--soft);font-size:18px}
+.sheet{border-radius:18px;overflow:hidden;background:var(--app);box-shadow:0 0 0 1px light-dark(#0000,#3b3b43),0 24px 48px -28px rgb(23 23 26/.5)}
+.sheet img{width:100%;height:auto}
+
 /* worktrees */
 .trees{display:grid;grid-template-columns:minmax(0,420px) minmax(0,1fr);gap:clamp(32px,6vw,88px);align-items:center}
 .side{border-radius:18px;overflow:hidden;background:var(--app-panel);color:var(--app-ink);font-size:14px;box-shadow:0 0 0 1px light-dark(#0000,#3b3b43),0 30px 60px -24px rgb(23 23 26/.45)}
@@ -208,7 +221,7 @@ footer p{flex-basis:100%;font-size:13px;max-width:720px}
 
 @media(max-width:960px){
   .c-fast,.c-read,.c-ci,.c-forge{grid-column:span 12}
-  .head,.trees,.faq{grid-template-columns:minmax(0,1fr)}
+  .head,.brief,.trees,.faq{grid-template-columns:minmax(0,1fr)}
   .trees .side{order:2;width:100%;max-width:480px}
   .bars{opacity:.5}
 }
@@ -221,6 +234,10 @@ footer p{flex-basis:100%;font-size:13px;max-width:720px}
   .c-forge .front{right:16px;width:min(440px,100% - 32px)}
   .bars{width:60vw;height:300px;opacity:.35}
   .spots button{flex-basis:240px}
+  .hosts{padding:22px}
+  .hosts ul{gap:12px 20px}
+  .hosts li{font-size:16px;gap:8px}
+  .sheet img{width:max(100%,620px);max-width:none}
   .end .art{opacity:.25;right:-420px}
   .hero .cta .btn{flex:1 1 auto}
 }
