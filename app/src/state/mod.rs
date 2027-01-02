@@ -7,6 +7,7 @@
 //! Everything that runs git blocks, so it runs on the background executor and is applied here on the main thread.
 //! Nothing polls: refreshes come from file events (250 ms debounce), actions and ⌘R. See docs/gpui/VIEWS.md.
 pub mod adapt;
+pub mod merged;
 pub mod scenario;
 pub mod worktree;
 
@@ -18,7 +19,7 @@ use std::rc::Rc;
 use gpui_kit::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Task, Window};
 use loupe_core::git::{self, Worktree};
 use loupe_core::model::{AppState, Saved, Space};
-use loupe_forge::{Account, Client, RemoteRepo, account, settings};
+use loupe_forge::{Account, Client, RemoteRepo, account, merged::MergedPull, settings};
 
 pub use worktree::WorktreeModel;
 
@@ -61,12 +62,15 @@ impl DiffControls {
 }
 
 /// What a worktree's sidebar row shows besides its name.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub changes: usize,
     pub ahead: usize,
     pub behind: usize,
+    /// Its work is on the default branch, as local git sees it.
     pub merged: bool,
+    /// The merged pull request that took its work, into any branch ([`merged`]).
+    pub merged_pull: Option<MergedPull>,
 }
 
 /// Cross-view requests. Emitted on the [`AppModel`] entity (`app.update(cx, |a, cx| a.emit(..))`); the shell
@@ -106,6 +110,7 @@ pub struct AppModel {
     pub tokens_loaded: bool,
     models: HashMap<String, Entity<WorktreeModel>>,
     status: HashMap<String, Status>,
+    merged_pulls: merged::MergedPulls,
     /// The shown tab, Compact/Full ("prFullMode", shared by every diff) and the diff side ("diffSide").
     pub tab: Tab,
     pub full_mode: bool,
@@ -154,7 +159,7 @@ impl AppModel {
         drop(p);
         let mut m = AppModel {
             state: AppState::new(saved), accounts, tokens: HashMap::new(), tokens_loaded: false, models: HashMap::new(),
-            status: HashMap::new(), tab, full_mode, diff_side, layout, controls: Default::default(), error: None,
+            status: HashMap::new(), merged_pulls: Default::default(), tab, full_mode, diff_side, layout, controls: Default::default(), error: None,
             overlay: None, scenario, _subs: vec![],
         };
         if let Some(s) = &m.scenario {
@@ -235,9 +240,9 @@ impl AppModel {
     /// The selected worktree's model: what every view shows.
     pub fn selected_model(&self) -> Option<Entity<WorktreeModel>> { self.selection().and_then(|s| self.models.get(s).cloned()) }
     pub fn model(&self, path: &str) -> Option<Entity<WorktreeModel>> { self.models.get(path).cloned() }
-    pub fn status(&self, path: &str) -> Status { self.status.get(path).copied().unwrap_or_default() }
+    pub fn status(&self, path: &str) -> Status { self.status.get(path).cloned().unwrap_or_default() }
     /// Uncommitted changes summed over a repo's worktrees: a collapsed header still shows it.
-    pub fn change_count(&self, repo: &str) -> usize { self.worktrees_of(repo).iter().map(|w| self.status(&w.path).changes).sum() }
+    pub fn change_count(&self, repo: &str) -> usize { self.worktrees_of(repo).iter().map(|w| self.status.get(&w.path).map_or(0, |s| s.changes)).sum() }
     pub fn controls(&self) -> &DiffControls { &self.controls[self.tab.index()] }
 
     /// The space holding `worktree`'s repo (else the current one).
@@ -336,6 +341,7 @@ impl AppModel {
         let Some(sel) = self.state.spaces.iter().find(|s| s.id == id && id != self.state.current_space).map(|s| s.selection.clone()) else { return };
         self.state.current_space = id.into();
         self.select(sel, cx);
+        self.check_merged_pulls(None, None, cx);
     }
 
     /// Bounds-checked: the space list can change under a swipe.
@@ -405,6 +411,7 @@ impl AppModel {
     fn forget(&mut self, path: &str) {
         self.models.remove(path);
         self.status.remove(path);
+        self.merged_pulls.remove(path);
         loupe_core::model::forget(Path::new(path));
     }
 
@@ -427,7 +434,7 @@ impl AppModel {
             this.update(cx, |m, cx| {
                 let old = m.state.selection.clone();
                 let gone = m.state.apply_worktrees(&repo, list);
-                for g in gone.iter().chain(&missing) { m.models.remove(g); m.status.remove(g); }
+                for g in gone.iter().chain(&missing) { m.models.remove(g); m.status.remove(g); m.merged_pulls.remove(g); }
                 let paths: Vec<String> = m.worktrees_of(&repo).iter().map(|w| w.path.clone()).collect();
                 let app = cx.entity().downgrade();
                 for p in paths.iter().filter(|p| !missing.contains(p)) {
@@ -446,7 +453,10 @@ impl AppModel {
     }
 
     /// A worktree model finished a refresh: update its sidebar row (notifies only when it changed).
-    pub(crate) fn set_status(&mut self, path: &str, s: Status, cx: &mut Context<Self>) {
+    pub(crate) fn set_status(&mut self, path: &str, mut s: Status, cx: &mut Context<Self>) {
+        // First: a new commit drops the answer for the old one.
+        self.check_merged_pull(path, None, cx);
+        s.merged_pull = self.merged_pulls.get(path).cloned();
         if self.status.get(path) != Some(&s) { self.status.insert(path.into(), s); cx.notify() }
     }
 

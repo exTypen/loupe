@@ -105,7 +105,7 @@ impl Shell {
                 // ⌥⌘1…9 pick from the shown space only.
                 let hint = (current && n < 9).then(|| format!("⌥⌘{}", n + 1));
                 n += 1;
-                g = g.child(self.worktree_row(repo, w, status[&w.path], sel.as_deref() == Some(&w.path), hint, cx));
+                g = g.child(self.worktree_row(repo, w, status[&w.path].clone(), sel.as_deref() == Some(&w.path), hint, cx));
             }
             groups.push(g);
         }
@@ -180,7 +180,11 @@ impl Shell {
         // git lists a worktree whose folder was deleted as prunable; selecting it would run git in a missing folder.
         let prunable = wt.is_prunable;
         let tip: SharedString = if prunable { format!("{}\nThe folder is gone. Prune Stale Worktrees removes this row.", wt.path) }
-            else { match &wt.branch { Some(b) => format!("{}\n{b}", wt.path), None => wt.path.clone() } }.into();
+            else {
+                let mut t = match &wt.branch { Some(b) => format!("{}\n{b}", wt.path), None => wt.path.clone() };
+                if let Some(p) = st.merged_pull.as_ref().filter(|_| !main) { t += &format!("\nMerged into {} in #{}", p.base, p.number) }
+                t
+            }.into();
         let me = cx.entity();
         let app = self.workspace.clone();
         let (r1, r2, p1) = (repo.to_string(), repo.to_string(), path.clone());

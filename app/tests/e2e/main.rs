@@ -149,6 +149,7 @@ fn main() {
         ("merge_conflict_resolve", merge_conflict_resolve),
         ("pull_request_review", pull_request_review),
         ("pull_list_is_the_repositorys", pull_list_is_the_repositorys),
+        ("merged_pull_marks_its_worktree", merged_pull_marks_its_worktree),
         ("settings_toggles", settings_toggles),
         ("sidebar_slide_toggle", sidebar_slide_toggle),
         ("quick_switcher", quick_switcher),
@@ -352,6 +353,42 @@ fn pull_list_is_the_repositorys(t: &mut T) {
     assert_eq!(asked(t, "state=closed"), asked(t, "state=closed&poster=alice"));
     t.cx.update_entity(&p, |p, cx| p.set_state("open", cx));
     assert_eq!((count(t), asked(t, "state=open")), (1, before));
+}
+
+/// A worktree whose PR was merged says so, whatever branch it went into: asked once, again on ⌘R, until its HEAD moves.
+fn merged_pull_marks_its_worktree(t: &mut T) {
+    let feature = t.fx.feature.clone();
+    let asked = |t: &T| t.forge.requests().iter().filter(|r| r.contains("state=all&head=feature")).count();
+    let pull = |t: &T| t.read(|a, _| a.status(&feature).merged_pull.map(|p| (p.number, p.base, p.is_default)));
+    let can_create = |t: &mut T| { let m = t.model(&feature).unwrap(); t.cx.update(|cx| loupe_app::views::pr_create::can_create(&m, cx)) };
+    t.wait("the first check", |t| asked(t) == 1);
+    t.settle();
+    assert_eq!(pull(t), None, "#7 is open");
+
+    t.forge.state.lock().unwrap().merged_into = Some("release".into());
+    t.press("alt-cmd-2");
+    t.settle();
+    assert_eq!(asked(t), 1, "selecting asks nothing");
+    t.press("cmd-r");
+    t.wait("the merged PR", |t| pull(t).is_some());
+    assert_eq!(pull(t), Some((7, "release".into(), false)));
+    t.wait("the offer for main", |t| can_create(t)); // from the menu or the toolbar
+    assert!(!t.exists("pr-banner-create"), "the banner doesn't offer merged work again");
+    let n = asked(t);
+    t.press("cmd-r");
+    assert_eq!(asked(t), n, "a yes is final");
+
+    t.fx.git(&feature, &["commit", "-q", "--allow-empty", "-m", "More"]);
+    t.press("cmd-r");
+    t.wait("the new commit's check", |t| asked(t) == n + 1);
+    t.settle();
+    assert_eq!(pull(t), None, "it has a commit the PR hadn't");
+
+    t.fx.git(&feature, &["reset", "-q", "--hard", "HEAD~1"]);
+    t.forge.state.lock().unwrap().merged_into = Some("main".into());
+    t.press("cmd-r");
+    t.wait("the PR merged into main", |t| pull(t) == Some((7, "main".into(), true)));
+    assert!(!can_create(t));
 }
 
 /// ⌘, opens Settings (a second window): its tab and Appearance persist; the toolbar's Full mode persists.

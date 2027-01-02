@@ -23,6 +23,8 @@ pub struct State {
     pub pr_head: String,
     pub pr_base: String,
     pub diff: String,
+    /// Some: #7 is merged, into this branch.
+    pub merged_into: Option<String>,
 }
 
 pub struct Forge {
@@ -58,12 +60,13 @@ fn comment(id: i64, who: &str, body: &str) -> Value {
 fn user(login: &str) -> Value { json!({ "login": login, "avatar_url": null }) }
 
 fn pr(s: &State, base: &str) -> Value {
+    let into = s.merged_into.as_deref().unwrap_or("main");
     json!({
         "id": 1007, "number": 7, "title": "Add colors", "body": "Adds a colors module.\n\n- red\n- green\n- blue",
-        "state": "open", "draft": false, "user": user("bob"),
+        "state": if s.merged_into.is_some() { "closed" } else { "open" }, "draft": false, "user": user("bob"),
         "head": { "ref": "feature", "sha": s.pr_head, "label": "feature" },
-        "base": { "ref": "main", "sha": s.pr_base, "label": "main" },
-        "additions": 4, "deletions": 0, "changed_files": 2, "comments": s.comments.len(), "mergeable": true, "merged": false,
+        "base": { "ref": into, "sha": s.pr_base, "label": into },
+        "additions": 4, "deletions": 0, "changed_files": 2, "comments": s.comments.len(), "mergeable": true, "merged": s.merged_into.is_some(),
         "merged_at": null, "requested_reviewers": [user(USER)], "html_url": format!("{base}/acme/app/pulls/7"),
         "updated_at": "2026-01-16T10:00:00Z", "created_at": "2026-01-15T09:00:00Z",
     })
@@ -121,11 +124,14 @@ fn route(method: &str, target: &str, auth: &str, body: &[u8], state: &Mutex<Stat
         ("GET", "/user") => js(200, user(USER)),
         ("GET", p) if p == repo => js(200, json!({ "name": "app", "full_name": "acme/app", "default_branch": "main", "owner": user("acme") })),
         ("GET", p) if p == format!("{repo}/pulls") => {
-            let open = matches!(q("state").as_str(), "open" | "all" | "");
-            js(200, if open && q("page").parse().unwrap_or(1) <= 1 { json!([pr(&s, &base)]) } else { json!([]) })
+            let state = if s.merged_into.is_some() { "closed" } else { "open" };
+            let listed = (q("state") == state || matches!(q("state").as_str(), "all" | "")) && matches!(q("head").as_str(), "feature" | "");
+            js(200, if listed && q("page").parse().unwrap_or(1) <= 1 { json!([pr(&s, &base)]) } else { json!([]) })
         }
         ("GET", p) if p == format!("{repo}/pulls/7") => js(200, pr(&s, &base)),
         ("GET", p) if p == format!("{repo}/pulls/7.diff") => (200, "text/plain; charset=utf-8", s.diff.clone().into_bytes()),
+        ("GET", p) if p == format!("{repo}/pulls/7/commits") && s.merged_into.is_some() =>
+            js(200, json!([{ "sha": s.pr_head, "commit": { "message": "Add colors" } }])),
         ("GET", p) if p.starts_with(&format!("{repo}/pulls/7/")) => js(200, json!([])), // reviews, commits, comments
         ("GET", p) if p == format!("{repo}/issues/7/comments") => js(200, Value::Array(s.comments.clone())),
         ("POST", p) if p == format!("{repo}/issues/7/comments") => {

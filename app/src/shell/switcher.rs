@@ -76,7 +76,7 @@ impl Render for Switcher {
                 let item = items[i].clone();
                 let me = me.clone();
                 div().w_full().child(
-                    super::worktree_row_body(SharedString::from(format!("sw-{i}")), &item.repo, &item.wt, statuses[i], i == index,
+                    super::worktree_row_body(SharedString::from(format!("sw-{i}")), &item.repo, &item.wt, statuses[i].clone(), i == index,
                         Some(last_component(&item.repo).to_string()))
                         .w_full()
                         .on_click(move |_, _, cx| me.update(cx, |s, cx| s.open(item.clone(), cx))))

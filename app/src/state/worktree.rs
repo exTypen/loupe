@@ -137,7 +137,7 @@ impl WorktreeModel {
         }
         if file.is_none() { self.diff = None }
         if locks_due { self.load_lfs_locks(cx) }
-        let st = Status { changes: self.state.change_count(), ahead: self.state.ahead as usize, behind: self.state.behind as usize, merged: self.state.is_merged };
+        let st = Status { changes: self.state.change_count(), ahead: self.state.ahead as usize, behind: self.state.behind as usize, merged: self.state.is_merged, merged_pull: None };
         let path = self.path_str();
         if let Some(app) = self.app.upgrade() { cx.defer(move |cx| app.update(cx, |a, cx| a.set_status(&path, st, cx))) }
         cx.notify();
@@ -250,6 +250,9 @@ impl WorktreeModel {
                 m.remote = pick.map(|p| p.1);
                 m.remote_detected = true;
                 cx.notify();
+                // Without a remote (or its account) the first status couldn't ask.
+                let (app, p) = (m.app.clone(), m.path_str());
+                cx.defer(move |cx| { app.update(cx, |a, cx| a.check_merged_pull(&p, None, cx)).ok(); });
             }).ok();
         }).detach();
     }
@@ -367,7 +370,10 @@ impl WorktreeModel {
             }, cx)).ok()?;
             let r = t.await;
             let repo = this.update(cx, |m, cx| { m.state.bump_refs(); cx.notify(); m.repo.clone() }).ok()?;
-            app.update(cx, |a, cx| a.refresh_worktrees(repo, cx)).ok()?.await;
+            app.update(cx, |a, cx| {
+                a.check_merged_pulls(Some(&repo), Some(Duration::ZERO), cx);
+                a.refresh_worktrees(repo, cx)
+            }).ok()?.await;
             r
         })
     }
