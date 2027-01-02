@@ -19,7 +19,7 @@ use std::rc::Rc;
 use gpui_kit::{AnyView, App, AppContext as _, Context, Entity, EventEmitter, Task, Window};
 use loupe_core::git::{self, Worktree};
 use loupe_core::model::{AppState, Saved, Space};
-use loupe_forge::{Account, Client, RemoteRepo, account, merged::MergedPull, settings};
+use loupe_forge::{Account, Client, RemoteRepo, account, merged::{BranchPull, MergedPull}, settings};
 
 pub use worktree::WorktreeModel;
 
@@ -71,6 +71,8 @@ pub struct Status {
     pub merged: bool,
     /// The merged pull request that took its work, into any branch ([`merged`]).
     pub merged_pull: Option<MergedPull>,
+    /// Its branch's open, draft or closed pull request.
+    pub pull: Option<BranchPull>,
 }
 
 /// Cross-view requests. Emitted on the [`AppModel`] entity (`app.update(cx, |a, cx| a.emit(..))`); the shell
@@ -457,6 +459,7 @@ impl AppModel {
         // First: a new commit drops the answer for the old one.
         self.check_merged_pull(path, None, cx);
         s.merged_pull = self.merged_pulls.get(path).cloned();
+        s.pull = self.pull_of(path);
         if self.status.get(path) != Some(&s) { self.status.insert(path.into(), s); cx.notify() }
     }
 

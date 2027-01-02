@@ -197,11 +197,11 @@ impl ChangesView {
                 let tip = format!("{}\n{} <{}>", c.subject, c.author, c.email);
                 list = list.child(ui::list_row(("fh", i), sel).items_start().gap(px(9.)).py_1p5()
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    .child(initials(&c.author, 26.))
+                    .child(div().pt(px(2.)).child(initials(&c.author, 26.)))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                         .child(div().w_full().truncate().text_color(theme::text()).child(c.subject.clone()))
                         .child(div().flex().gap(px(6.)).text_size(px(11.)).text_color(theme::text_muted())
-                            .child(div().flex_none().font_family(theme::CODE_FONT).child(c.short().to_string()))
+                            .child(div().flex_none().font_family(theme::code_font()).child(c.short().to_string()))
                             .child(div().min_w_0().truncate().child(c.author.clone()))
                             .child(div().flex_1())
                             .child(div().flex_none().text_color(theme::text_faint()).child(relative(c.date, n))))
@@ -226,13 +226,13 @@ impl ChangesView {
                     _ => spinner(),
                 };
                 div().size_full().flex().flex_col()
-                    .child(div().flex().items_center().gap_2().px_3().h(px(32.)).flex_none().bg(theme::blue().opacity(0.08)).border_b_1().border_color(theme::border())
+                    .child(div().flex().items_center().gap_2().px_3().h(px(32.)).flex_none().bg(theme::card_header()).border_b_1().border_color(theme::border())
                         .child(ui::icon("clock"))
-                        .child(div().font_family(theme::CODE_FONT).text_size(px(11.5)).text_color(theme::text_muted()).child(c.short().to_string()))
+                        .child(div().font_family(theme::code_font()).text_size(px(11.5)).text_color(theme::text_muted()).child(c.short().to_string()))
                         .child(div().min_w_0().truncate().child(c.subject.clone()))
                         .child(div().flex_none().text_size(px(11.)).text_color(theme::text_muted()).child(format!("{} · {}", c.author, relative(c.date, n))))
                         .child(div().flex_1())
-                        .child(ui::pill("fh-back", "Back to the Change").h(px(24.)).text_size(px(12.)).on_click(cx.listener(|v, _, _, cx| { v.panel.picked = None; v.update(cx) }))))
+                        .child(ui::small(ui::button_quiet("fh-back", "Back to the change")).on_click(cx.listener(|v, _, _, cx| { v.panel.picked = None; v.update(cx) }))))
                     .child(div().flex_1().min_h_0().child(content))
                     .into_any_element()
             }
@@ -242,9 +242,9 @@ impl ChangesView {
 }
 
 /// Swift's Avatar without a picture: the first letter on the login's hue (History's rows do the same).
-fn initials(login: &str, size: f32) -> AnyElement {
+pub(crate) fn initials(login: &str, size: f32) -> AnyElement {
     let letter: String = login.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_else(|| "?".into());
-    div().size(px(size)).mt(px(2.)).flex_none().rounded_full().flex().items_center().justify_center()
+    div().size(px(size)).flex_none().rounded_full().flex().items_center().justify_center()
         .bg(gpui_kit::hsla(loupe_forge::avatar::initials_hue(login), 0.40, 0.58, 1.)).text_size(px(size * 0.45))
         .font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::white()).child(letter).into_any_element()
 }
@@ -261,9 +261,9 @@ fn ref_badges(refs: &[String]) -> AnyElement {
     let more = names.len().saturating_sub(3);
     div().flex().gap_1().children(names.into_iter().take(3).map(|(n, tag)| {
         let tint = if tag { theme::orange() } else { theme::green() };
-        div().flex().items_center().gap_1().px(px(5.)).max_w(px(160.)).rounded(theme::RADIUS_PILL).bg(tint.opacity(0.12)).text_color(tint)
+        div().flex().items_center().gap_1().px(px(5.)).max_w(px(160.)).rounded(theme::radius_pill()).bg(tint.opacity(0.12)).text_color(tint)
             .text_size(px(10.5)).child(ui::icon(if tag { "tag" } else { "git-branch" }).size(px(10.))).child(div().min_w_0().truncate().child(n))
-    })).when(more > 0, |d| d.child(div().px(px(5.)).rounded(theme::RADIUS_PILL).bg(theme::raised()).text_size(px(10.5)).text_color(theme::text_muted()).child(format!("+{more}"))))
+    })).when(more > 0, |d| d.child(div().px(px(5.)).rounded(theme::radius_pill()).bg(theme::raised()).text_size(px(10.5)).text_color(theme::text_muted()).child(format!("+{more}"))))
     .into_any_element()
 }
 

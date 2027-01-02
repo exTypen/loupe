@@ -114,9 +114,13 @@ pub struct Span { pub range: Range<u32>, pub kind: u8 }
 pub type Syntax = Vec<Vec<Span>>;   // per line of `FileDiff::lines`
 
 /// Anything rendered as an inline comment under a diff line.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InlineComment {
     pub author: String,
+    pub avatar: Option<String>,     // its image's URL
+    pub time: Option<i64>,          // unix seconds
+    /// Written on a commit that isn't the head any more.
+    pub older_push: bool,
     pub body: String,
     pub new_line: Option<u32>,
     pub old_line: Option<u32>,
@@ -149,28 +153,39 @@ pub struct BlameCommit { pub author: String, pub age: String }   // age already 
 pub enum Row {
     Line(usize),                          // index into file.lines
     Hunk(usize, usize),                   // (line index, hunk index)
-    Comment(usize),                       // index into the comments
+    Comments(usize, usize),               // one line's comments: the first one's index, and how many
+    Gap(u32),                             // unchanged lines the diff leaves out before the next hunk
     Composer(usize),                      // the comment being written under this line
     Split(Option<usize>, Option<usize>),  // old side, new side
 }
 
-/// The rows a file shows. Comments sit under their line; those whose line isn't in the diff any more (outdated) go
+impl FileDiff {
+    /// Nothing but added lines, from the first one on: drawn without the tint and the signs, which would mark it all.
+    pub fn is_all_new(&self) -> bool {
+        self.hunks.len() == 1 && self.additions > 0 && self.deletions == 0 && parse_hunk_header(&self.hunks[0].header).1 <= 1
+            && self.lines.iter().all(|l| l.kind != LineKind::Context)
+    }
+}
+
+/// The rows a file shows. `comments` has a line's comments next to each other, and they make one row. Comments sit under their line; those whose line isn't in the diff any more (outdated) go
 /// to the end rather than vanish. One side alone leaves out the other side's lines and their comments, which aren't
 /// outdated, and the hunk headers.
 pub fn build_rows(f: &FileDiff, side: DiffSide, layout: Layout, comments: &[InlineComment], composer: Option<usize>) -> Vec<Row> {
-    let mut by_new: HashMap<u32, Vec<usize>> = HashMap::new();
-    let mut by_old: HashMap<u32, Vec<usize>> = HashMap::new();
+    type Threads = HashMap<u32, Vec<(usize, usize)>>;
+    let (mut by_new, mut by_old) = (Threads::new(), Threads::new());
     for (k, c) in comments.iter().enumerate() {
-        match (c.new_line, c.old_line) {
-            (Some(n), _) if n > 0 => by_new.entry(n).or_default().push(k),
-            (_, Some(o)) => by_old.entry(o).or_default().push(k),
-            _ => {}
-        }
+        let (map, line) = match (c.new_line, c.old_line) {
+            (Some(n), _) if n > 0 => (&mut by_new, n),
+            (_, Some(o)) => (&mut by_old, o),
+            _ => continue,
+        };
+        let v = map.entry(line).or_default();
+        match v.last_mut() { Some((a, n)) if *a + *n == k => *n += 1, _ => v.push((k, 1)) }
     }
     let mut comments_for = |i: usize, out: &mut Vec<Row>| {
         let l = &f.lines[i];
-        let mut take = |m: &mut HashMap<u32, Vec<usize>>, k: Option<u32>| {
-            if let Some(v) = k.and_then(|k| m.remove(&k)) { out.extend(v.into_iter().map(Row::Comment)) }
+        let mut take = |m: &mut Threads, k: Option<u32>| {
+            if let Some(v) = k.and_then(|k| m.remove(&k)) { out.extend(v.into_iter().map(|(a, n)| Row::Comments(a, n))) }
         };
         match l.kind {
             LineKind::Added => take(&mut by_new, l.new_line),
@@ -181,13 +196,18 @@ pub fn build_rows(f: &FileDiff, side: DiffSide, layout: Layout, comments: &[Inli
         if composer == Some(i) { out.push(Row::Composer(i)) }
     };
 
+    let all_new = f.is_all_new();
     let split = layout == Layout::Split && side == DiffSide::Diff;
     let mut out = Vec::with_capacity(f.lines.len() + comments.len());
     let mut i = 0;
     while i < f.lines.len() {
         let l = &f.lines[i];
         if l.kind == LineKind::Hunk {
-            if side == DiffSide::Diff { out.push(Row::Hunk(i, l.hunk as usize)) }
+            if side == DiffSide::Diff && !all_new {
+                let h = l.hunk as usize;
+                if h > 0 && let Some(n) = gap_before(f, h) { out.push(Row::Gap(n)) }
+                out.push(Row::Hunk(i, h))
+            }
             i += 1;
             continue;
         }
@@ -214,11 +234,18 @@ pub fn build_rows(f: &FileDiff, side: DiffSide, layout: Layout, comments: &[Inli
         i += 1;
     }
     if side == DiffSide::Diff {
-        let mut rest: Vec<usize> = by_new.into_values().chain(by_old.into_values()).flatten().collect();
+        let mut rest: Vec<(usize, usize)> = by_new.into_values().chain(by_old.into_values()).flatten().collect();
         rest.sort_unstable();
-        out.extend(rest.into_iter().map(Row::Comment));
+        out.extend(rest.into_iter().map(|(a, n)| Row::Comments(a, n)));
     }
     out
+}
+
+/// How many lines lie between hunk `h` and the one before it.
+fn gap_before(f: &FileDiff, h: usize) -> Option<u32> {
+    let last = f.lines[f.hunks[h - 1].lines.clone()].iter().rev().find_map(|l| l.old_line)?;
+    let (start, _) = parse_hunk_header(&f.hunks[h].header);
+    start.checked_sub(last + 1).filter(|n| *n > 0)
 }
 
 /// The diff line a row shows: in split, the new side when there is one (`right`), else the old.
@@ -312,7 +339,7 @@ pub fn change_marks(f: &FileDiff, rows: &[Row], side: DiffSide) -> Vec<Mark> {
             match f.lines[i].kind { LineKind::Added => added += 1, LineKind::Removed => removed += 1, _ => {} }
         }
         if added + removed == 0 { continue }
-        if let Some(last) = out.last_mut() && rows[last.rows.end..r].iter().all(|x| matches!(x, Row::Comment(_) | Row::Composer(_))) {
+        if let Some(last) = out.last_mut() && rows[last.rows.end..r].iter().all(|x| matches!(x, Row::Comments(..) | Row::Composer(_))) {
             last.rows.end = r + 1;
             last.added += added;
             last.removed += removed;
@@ -538,18 +565,18 @@ mod tests {
     #[test]
     fn rows_place_comments_and_outdated_at_end() {
         let f = file();
-        let c = |n: Option<u32>, o: Option<u32>| InlineComment { author: "a".into(), body: "b".into(), new_line: n, old_line: o, draft_id: None };
+        let c = |n: Option<u32>, o: Option<u32>| InlineComment { author: "a".into(), body: "b".into(), new_line: n, old_line: o, ..Default::default() };
         let comments = vec![c(Some(2), None), c(None, Some(4)), c(Some(99), None), c(Some(1), None)];
         let rows = build_rows(&f, DiffSide::Diff, Layout::Unified, &comments, Some(1));
         assert_eq!(rows[0], Row::Hunk(0, 0));
-        assert_eq!(&rows[1..4], &[Row::Line(1), Row::Comment(3), Row::Composer(1)]);
-        assert_eq!(&rows[5..7], &[Row::Line(3), Row::Comment(0)]);
-        assert_eq!(rows[9], Row::Comment(1));
-        assert_eq!(*rows.last().unwrap(), Row::Comment(2));
+        assert_eq!(&rows[1..4], &[Row::Line(1), Row::Comments(3, 1), Row::Composer(1)]);
+        assert_eq!(&rows[5..7], &[Row::Line(3), Row::Comments(0, 1)]);
+        assert_eq!(rows[9], Row::Comments(1, 1));
+        assert_eq!(*rows.last().unwrap(), Row::Comments(2, 1));
         // Before: no added lines, no hunk headers, no outdated tail.
         let old = build_rows(&f, DiffSide::Old, Layout::Unified, &comments, None);
         assert!(old.iter().all(|r| !matches!(r, Row::Hunk(..)) && *r != Row::Line(3)));
-        assert!(!old.contains(&Row::Comment(2)));
+        assert!(!old.contains(&Row::Comments(2, 1)));
     }
 
     #[test]
@@ -563,7 +590,7 @@ mod tests {
     #[test]
     fn marks_join_runs_across_comments() {
         let f = file();
-        let rows = vec![Row::Line(2), Row::Comment(0), Row::Line(3), Row::Line(4), Row::Line(5)];
+        let rows = vec![Row::Line(2), Row::Comments(0, 1), Row::Line(3), Row::Line(4), Row::Line(5)];
         let m = change_marks(&f, &rows, DiffSide::Diff);
         assert_eq!(m, vec![Mark { rows: 0..3, added: 1, removed: 1, line: 2 }, Mark { rows: 4..5, added: 0, removed: 1, line: 4 }]);
         assert!(change_marks(&f, &rows, DiffSide::New).is_empty());

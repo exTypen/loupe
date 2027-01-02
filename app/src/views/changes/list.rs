@@ -1,23 +1,23 @@
 //! The status list (FileListView): Conflicts / Staged / Changes sections, each a folder tree, multi-selection, the
 //! context menu, Space and Delete. Virtualized: one row per visible line, whatever the change count.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers,
-    ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers,
+    ParentElement as _, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div,
     prelude::FluentBuilder as _, px, uniform_list,
     component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
     component::tooltip::Tooltip,
 };
-use loupe_core::git::{FileChange, Kind};
+use loupe_core::git::{Cancel, FileChange, Kind};
+use loupe_core::model::{self, LineCounts};
 use loupe_core::{lfs, submodules};
 
 use super::{ChangesView, Confirm, counted, tree};
 use crate::state::{AppEvent, WorktreeModel};
-use crate::{theme, ui};
-
-const ROW: f32 = 26.;
+use crate::theme::{self, FILE_ROW};
+use crate::ui::{self, files};
 
 #[derive(Clone)]
 enum Item {
@@ -41,8 +41,8 @@ impl ChangesView {
         let mut out = vec![];
         let sections: [(&str, &str, &[FileChange], Option<(&str, bool)>); 3] = [
             ("conflicts", "Conflicts", s.conflicted(), None),
-            ("staged", "Staged", s.staged(), Some(("Unstage All", false))),
-            ("changes", "Changes", s.unstaged(), (!s.unstaged().is_empty()).then_some(("Stage All", true))),
+            ("staged", "Staged", s.staged(), Some(("Unstage all", false))),
+            ("changes", "Changes", s.unstaged(), (!s.unstaged().is_empty()).then_some(("Stage all", true))),
         ];
         for (key, title, files, action) in sections {
             // CH-11: Conflicts and Staged only when non-empty; Changes always.
@@ -66,12 +66,11 @@ impl ChangesView {
 
     pub(crate) fn render_list(&mut self, m: &Entity<WorktreeModel>, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let items = Rc::new(self.items(m.read(cx)));
-        // CH-14: "Working Tree Clean" centred in the column under "Changes 0", as Swift's ContentUnavailableView.
         if let [header, Item::Clean(branch)] = items.as_slice() {
-            return div().id("changes-list").key_context("ChangesList").track_focus(&self.focus).flex_1().min_h_0().px_1().pt_1().flex().flex_col()
+            return div().id("changes-list").key_context("ChangesList").track_focus(&self.focus).flex_1().min_h_0().px_1p5().pt_1().flex().flex_col()
                 .child(self.render_item(0, header, cx))
-                .child(div().flex_1().child(ui::empty_state("circle-check", "Working Tree Clean",
-                    branch.as_ref().map(|b| format!("Nothing to commit on {b}.")).unwrap_or_default())))
+                .child(div().flex_1().child(ui::empty_state("circle-check", "Nothing to commit",
+                    branch.as_ref().map(|b| format!("No changes on {b}.")).unwrap_or_default())))
                 .into_any_element();
         }
         let n = items.len();
@@ -80,21 +79,19 @@ impl ChangesView {
         }))
         .track_scroll(&self.list_scroll)
         .size_full();
-        div().id("changes-list").key_context("ChangesList").track_focus(&self.focus).flex_1().min_h_0().px_1().pt_1()
+        div().id("changes-list").key_context("ChangesList").track_focus(&self.focus).flex_1().min_h_0().px_1p5().pt_1()
             .on_key_down(cx.listener(|v, e: &KeyDownEvent, _, cx| v.list_key(e, cx)))
             .child(list)
             .into_any_element()
     }
 
     fn render_item(&self, i: usize, item: &Item, cx: &mut Context<Self>) -> AnyElement {
-        let sel = self.selected().map(|m| m.read(cx).state.selected_file_ids.clone()).unwrap_or_default();
         match item {
-            // Not ui::section_header: its title grows, which splits the row's slack between it and the spacer.
-            Item::Header { title, count, action } => div().flex().items_center().h(px(ROW)).px_2().gap_2().text_size(px(12.5)).text_color(theme::text_muted())
-                .child(div().flex_none().child(*title))
-                .child(div().flex_none().text_color(theme::text_faint()).child(count.to_string()))
+            Item::Header { title, count, action } => div().w_full().flex().items_center().h(px(FILE_ROW)).pl(px(8.)).pr_1().gap_2()
+                .child(div().flex_none().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(*title))
+                .child(ui::count(*count))
                 .child(div().flex_1())
-                .when_some(*action, |d, (label, stage)| d.child(ui::link_button(SharedString::from(format!("hdr-{label}")), label).text_size(px(11.))
+                .when_some(*action, |d, (label, stage)| d.child(ui::small(ui::button_quiet(SharedString::from(format!("hdr-{label}")), label)).test_support()
                     .on_click(cx.listener(move |v, _, _, cx| {
                         let Some(m) = v.selected() else { return };
                         let fs = { let s = &m.read(cx).state; if stage { s.unstaged().to_vec() } else { s.staged().to_vec() } };
@@ -103,32 +100,30 @@ impl ChangesView {
                 .into_any_element(),
             Item::Dir { key, row, open } => {
                 let k = key.clone();
-                div().id(("dir", i)).w_full().h(px(ROW)).px_1().rounded(theme::RADIUS_ROW).cursor_pointer().hover(|s| s.bg(theme::hover()))
-                    .child(tree::dir_row(row, *open))
+                files::dir_row(("dir", i), row.depth, &row.name, *open)
                     .on_click(cx.listener(move |v, _, _, cx| { if !v.collapsed.remove(&k) { v.collapsed.insert(k.clone()); } cx.notify() }))
                     .into_any_element()
             }
-            Item::File { f, depth, lock } => self.file_row(i, f, *depth, lock.clone(), sel.contains(&f.id()), cx),
-            Item::Clean(branch) => div().h(px(220.)).child(ui::empty_state("circle-check", "Working Tree Clean",
-                branch.as_ref().map(|b| format!("Nothing to commit on {b}.")).unwrap_or_default())).into_any_element(),
+            Item::File { f, depth, lock } => {
+                let selected = self.selected().is_some_and(|m| m.read(cx).state.selected_file_ids.contains(&f.id()));
+                self.file_row(i, f, *depth, lock.clone(), selected, cx)
+            }
+            Item::Clean(_) => div().into_any_element(),
         }
     }
 
     fn file_row(&self, i: usize, f: &FileChange, depth: usize, lock: Option<String>, selected: bool, cx: &mut Context<Self>) -> AnyElement {
-        let (icon, color, tip) = tree::status_icon(f.kind);
         let id = f.id();
-        let path: SharedString = f.path.clone().into();
+        let tip = files::status_name(f.kind);
         let me = cx.entity().downgrade();
         let menu_id = id.clone();
-        ui::list_row(("file", i), selected).w_full().h(px(ROW)).px_1().gap_0()
-            .child(tree::file_row_frame(depth)
-                .child(if f.submodule.is_some() { ui::icon("package").into_any_element() } else { ui::file_icon(&f.path).into_any_element() })
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(tree::name(&f.path)))
-                .when_some(lock, |d, o| d.child(div().id(("lock", i)).child(ui::icon("lock").size(px(11.)))
-                    .tooltip(move |w, cx| Tooltip::new(format!("Locked by {o} (Git LFS)")).build(w, cx))))
-                .child(div().id(("kind", i)).pr_1().child(ui::icon(icon).size(px(13.)).text_color(color))
-                    .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))))
-            .tooltip(move |w, cx| Tooltip::new(path.clone()).build(w, cx))
+        files::file_row(("file", i), depth, &f.path, selected, false)
+            .when_some(lock, |d, o| d.child(div().id(("lock", i)).child(ui::icon("lock").size(px(12.)))
+                .tooltip(move |w, cx| Tooltip::new(format!("Locked by {o} (Git LFS)")).build(w, cx))))
+            .when(f.submodule.is_some(), |d| d.child(ui::icon("package").size(px(13.))))
+            .children(self.counts.of(&id).map(files::counts))
+            .child(div().id(("kind", i)).child(files::status(f.kind).mark())
+                .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)))
             .on_click(cx.listener(move |v, e: &gpui_kit::ClickEvent, w, cx| {
                 w.focus(&v.focus, cx);
                 v.click(&id, e.modifiers(), cx);
@@ -291,15 +286,41 @@ fn build_menu(view: &Entity<ChangesView>, mut menu: PopupMenu, clicked: &str, wi
             .item(PopupMenuItem::new(if fs.len() == 1 { "Copy Path" } else { "Copy Paths" }).on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(rel.clone()))))
 }
 
+pub(super) fn stash_count(n: usize) -> String { if n == 1 { "1 stash".into() } else { format!("{n} stashes") } }
+
+/// The list's line counts, read once per status.
+#[derive(Default)]
+pub(crate) struct Counts { key: String, by_id: HashMap<String, LineCounts>, cancel: Option<Cancel>, _task: Option<Task<()>> }
+
+impl Counts {
+    fn of(&self, id: &str) -> Option<LineCounts> { self.by_id.get(id).copied() }
+}
+
+impl Drop for Counts { fn drop(&mut self) { if let Some(c) = &self.cancel { c.cancel() } } }
+
 impl ChangesView {
+    /// The old counts stay on screen until the new ones are here.
+    pub(crate) fn update_counts(&mut self, m: &Entity<WorktreeModel>, cx: &mut Context<Self>) {
+        let (key, dir, files, lfs) = { let s = &m.read(cx).state; (format!("{} {}", s.path.display(), s.status_version), s.path.clone(), s.files().to_vec(), s.lfs.used) };
+        if key == self.counts.key { return }
+        let cancel = Cancel::new();
+        let (c, k) = (cancel.clone(), key.clone());
+        let by_id = std::mem::take(&mut self.counts.by_id);
+        let task = (!files.is_empty()).then(|| cx.spawn(async move |this, cx| {
+            let got = cx.background_executor().spawn(async move { model::line_counts(&dir, &files, lfs, Some(&c)) }).await;
+            this.update(cx, |v, cx| if v.counts.key == k { v.counts.by_id = got; v.counts.cancel = None; cx.notify() }).ok();
+        }));
+        self.counts = Counts { key, by_id, cancel: Some(cancel), _task: task };
+    }
 
     /// SS-04: set-aside changes live in History, on its Stashes scope.
     pub(crate) fn stashes_link(&self, n: usize, cx: &mut Context<Self>) -> AnyElement {
-        div().id("stashes-link").flex().items_center().gap_2().px_3().h(px(32.)).flex_none().cursor_pointer().hover(|s| s.bg(theme::hover()))
+        div().id("stashes-link").flex().items_center().gap_2().px_3().h(px(34.)).flex_none().cursor_pointer().hover(|s| s.bg(theme::hover()))
+            .border_t_1().border_color(theme::border())
             .tooltip(|w, cx| Tooltip::new("Show stashes in History").build(w, cx))
-            .child(ui::icon("inbox"))
-            .child(div().flex_1().child(if n == 1 { "1 stash".to_string() } else { format!("{n} stashes") }))
-            .child(ui::icon("chevron-right").size(px(12.)).text_color(theme::text_faint()))
+            .child(ui::icon("archive").size(px(15.)))
+            .child(div().flex_1().child(stash_count(n)))
+            .child(ui::icon("chevron-right"))
             .on_click(cx.listener(|v, _, _, cx| {
                 let Some(worktree) = v.selected().map(|m| m.read(cx).path_str()) else { return };
                 v.app.update(cx, |a, cx| a.emit(AppEvent::ShowStashes { worktree }, cx))

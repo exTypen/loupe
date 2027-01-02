@@ -242,7 +242,7 @@ impl HistoryView {
                     .on_click(move |_, w, cx| { let x = (c2.clone(), p2.clone()); me.update(cx, |v, cx| { v.file_panel.picked = Some(x); v.sync_diff(w, cx); cx.notify() }) })
                     .child(div().w_full().truncate().child(c.subject.clone()))
                     .child(div().flex().gap(px(6.)).text_size(px(11.)).text_color(theme::text_muted())
-                        .child(div().font_family(theme::CODE_FONT).child(c.short().to_string()))
+                        .child(div().font_family(theme::code_font()).child(c.short().to_string()))
                         .child(div().flex_1().truncate().child(c.author.clone()))
                         .child(div().text_color(theme::text_faint()).child(super::sheets::relative(c.date, now))))
                     .when_some(renamed, |d, r| d.child(div().flex().gap_1().text_size(px(10.5)).text_color(theme::text_muted())
@@ -262,12 +262,12 @@ impl HistoryView {
             Some((c, _)) => {
                 let m3 = me.clone();
                 div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().flex().items_center().gap_2().px_3().py(px(6.)).bg(theme::accent().opacity(0.08)).text_size(px(12.))
+                    .child(div().flex().items_center().gap_2().px_3().py(px(6.)).bg(theme::orange().opacity(0.08)).text_size(px(12.))
                         .child(ui::icon("rotate-ccw-clock").size(px(13.)).text_color(theme::text_muted()))
-                        .child(div().font_family(theme::CODE_FONT).text_color(theme::text_muted()).child(c.short().to_string()))
+                        .child(div().font_family(theme::code_font()).text_color(theme::text_muted()).child(c.short().to_string()))
                         .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
                         .child(div().text_size(px(11.)).text_color(theme::text_muted()).child(format!("{} · {}", c.author, super::sheets::relative(c.date, now))))
-                        .child(ui::pill("fh-back", "Back to the Change").on_click(move |_, w, cx| m3.update(cx, |v, cx| { v.file_panel.picked = None; v.file_panel.picked_diff = None; v.sync_diff(w, cx); cx.notify() }))))
+                        .child(ui::button_quiet("fh-back", "Back to the Change").on_click(move |_, w, cx| m3.update(cx, |v, cx| { v.file_panel.picked = None; v.file_panel.picked_diff = None; v.sync_diff(w, cx); cx.notify() }))))
                     .child(if self.panel_picked_diff().is_some() { div().flex_1().min_h_0().child(diff).into_any_element() }
                            else { div().flex_1().flex().items_center().justify_center().child(gpui_kit::component::spinner::Spinner::new()).into_any_element() })
                     .into_any_element()

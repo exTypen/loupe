@@ -22,6 +22,26 @@ pub struct MergedPull {
     pub is_default: bool,
 }
 
+/// A branch's pull request that hasn't taken its work (yet).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchPull {
+    pub number: i64,
+    pub state: PullState,
+    pub title: String,
+    /// As the server wrote it (RFC 3339).
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullState { Open, Draft, Closed }
+
+/// What the server knows about a branch: one or the other, or neither.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Found {
+    pub merged: Option<MergedPull>,
+    pub current: Option<BranchPull>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct Side {
     /// Forgejo and Gitea: the branch, or refs/pull/N/head once the branch is deleted. GitHub: always the branch.
@@ -38,6 +58,11 @@ struct Side {
 struct Listed {
     number: i64,
     state: String,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    updated_at: String,
+    draft: Option<bool>,
     merged: Option<bool>,
     merged_at: Option<String>,
     head: Side,
@@ -59,18 +84,18 @@ impl Listed {
 /// A branch name is reused now and then; its newest pull requests are enough.
 const LISTED: usize = 5;
 
-/// Blocking: the merged pull request that contains `head`, the tip of `branch` checked out in `dir`. None when there
-/// is none, when the branch has commits the pull request hadn't, while another pull request of the branch is open, and
-/// for the default branch itself.
-pub fn find(client: &Client, repo: &RemoteRepo, dir: &str, remote: &str, branch: &str, head: &str) -> Result<Option<MergedPull>> {
+/// Blocking: the pull request of `branch`, checked out in `dir` at `head`. An open one (a draft too) wins; else the
+/// merged one that contains `head`; else the newest, if it was closed without merging. Nothing for the default branch,
+/// and when the branch has commits the merged one hadn't.
+pub fn find(client: &Client, repo: &RemoteRepo, dir: &str, remote: &str, branch: &str, head: &str) -> Result<Found> {
     let default = git::integration_target(remote, dir).map(|(n, _)| n.strip_prefix(&format!("{remote}/")).unwrap_or(&n).to_string());
-    if default.as_deref() == Some(branch) || head.is_empty() { return Ok(None); }
+    if default.as_deref() == Some(branch) || head.is_empty() { return Ok(Found::default()); }
     // Behind the pull request (updated on the server since): only the fetched tip is its head.
     let pushed = git::string(&["rev-parse", "--verify", "--quiet", &format!("refs/remotes/{remote}/{branch}")], dir, client.cancel()).unwrap_or_default();
     find_pull(client, repo, branch, head, &[head, pushed.trim()], default.as_deref())
 }
 
-fn find_pull(client: &Client, repo: &RemoteRepo, branch: &str, head: &str, tips: &[&str], default: Option<&str>) -> Result<Option<MergedPull>> {
+fn find_pull(client: &Client, repo: &RemoteRepo, branch: &str, head: &str, tips: &[&str], default: Option<&str>) -> Result<Found> {
     let pulls = match branch.strip_prefix("pr/").and_then(|n| n.parse::<i64>().ok()) {
         // Check Out on a pull request makes pr/N, which may come from a fork.
         Some(n) => match client.get(&format!("{}/{n}", pulls_path(repo)), &[]) {
@@ -80,15 +105,22 @@ fn find_pull(client: &Client, repo: &RemoteRepo, branch: &str, head: &str, tips:
         },
         None => of_branch(client, repo, branch, tips)?,
     };
-    if pulls.iter().any(|p| p.state == "open") { return Ok(None); }
+    let current = |p: &Listed, state| Ok(Found { merged: None, current: Some(BranchPull { number: p.number, state, title: p.title.clone(), updated_at: p.updated_at.clone() }) });
+    if let Some(p) = pulls.iter().filter(|p| p.state == "open").max_by_key(|p| p.number) {
+        return current(p, if p.draft == Some(true) { PullState::Draft } else { PullState::Open });
+    }
     let mut merged: Vec<&Listed> = pulls.iter().filter(|p| p.is_merged()).collect();
     merged.sort_by_key(|p| (Some(p.base.ref_.as_str()) != default, std::cmp::Reverse(p.number)));
     for p in merged {
         if contains(client, repo, p, head)? {
-            return Ok(Some(MergedPull { number: p.number, base: p.base.ref_.clone(), is_default: Some(p.base.ref_.as_str()) == default }));
+            let m = MergedPull { number: p.number, base: p.base.ref_.clone(), is_default: Some(p.base.ref_.as_str()) == default };
+            return Ok(Found { merged: Some(m), current: None });
         }
     }
-    Ok(None)
+    match pulls.iter().max_by_key(|p| p.number) {
+        Some(p) if !p.is_merged() => current(p, PullState::Closed),
+        _ => Ok(Found::default()),
+    }
 }
 
 /// Whether `head` is one of the commits `p` merged. On Forgejo and Gitea `p.head.sha` can't tell: while the branch
@@ -202,7 +234,10 @@ mod tests {
     fn commits(shas: &[&str]) -> String {
         format!("[{}]", shas.iter().map(|s| format!(r#"{{"sha":"{s}","commit":{{"message":"m"}}}}"#)).collect::<Vec<_>>().join(","))
     }
-    fn look(c: &Client, branch: &str, head: &str) -> Option<MergedPull> { find_pull(c, &repo(), branch, head, &[head], Some("main")).unwrap() }
+    fn look(c: &Client, branch: &str, head: &str) -> Option<MergedPull> { find_pull(c, &repo(), branch, head, &[head], Some("main")).unwrap().merged }
+    fn now(c: &Client, branch: &str, head: &str) -> Option<(i64, PullState)> {
+        find_pull(c, &repo(), branch, head, &[head], Some("main")).unwrap().current.map(|p| (p.number, p.state))
+    }
     fn into(number: i64, base: &str) -> Option<MergedPull> { Some(MergedPull { number, base: base.into(), is_default: base == "main" }) }
 
     #[test]
@@ -231,6 +266,9 @@ mod tests {
         assert_eq!(look(&c, "again", "a1"), None, "another one is open");
         assert_eq!(look(&c, "both", "x1"), into(10, "main"), "the default branch says more");
         assert_eq!(look(&c, "none", "n1"), None);
+        assert_eq!(now(&c, "again", "a1"), Some((9, PullState::Open)));
+        assert_eq!(now(&c, "closed", "c1"), Some((6, PullState::Closed)));
+        assert_eq!((now(&c, "feat/a", "late"), now(&c, "patch-1", "p1"), now(&c, "none", "n1")), (None, None, None));
         assert!(!log.lock().unwrap().iter().any(|t| t.contains("git/refs")));
     }
 
@@ -247,7 +285,7 @@ mod tests {
         let c = Client::new(&url, "t", false);
         assert_eq!(look(&c, "feat", "a1"), into(3, "dev"), "#4 has the same commit but another branch");
         assert_eq!(look(&c, "feat", "zz"), None);
-        assert_eq!(find_pull(&c, &repo(), "feat", "a0", &["a0", "a1"], Some("main")).unwrap(), into(3, "dev"), "behind the pushed tip");
+        assert_eq!(find_pull(&c, &repo(), "feat", "a0", &["a0", "a1"], Some("main")).unwrap().merged, into(3, "dev"), "behind the pushed tip");
         let log = log.lock().unwrap();
         assert!(!log.iter().any(|t| t.contains("/pulls?")), "never lists pull requests: {log:?}");
         assert_eq!(log.iter().filter(|t| t.contains("git/refs")).count(), 1, "one list serves the repository's worktrees");
@@ -273,6 +311,7 @@ mod tests {
     fn github_asks_for_the_owners_branch() {
         let (url, log) = serve(|t| Some(match t {
             t if t.contains("head=o%3Afeat&") => r#"[{"number":3,"state":"closed","merged_at":"2026-01-01T00:00:00Z","head":{"label":"o:feat","ref":"feat","sha":"a2"},"base":{"label":"o:dev","ref":"dev","sha":"b"}}]"#.into(),
+            t if t.contains("head=o%3Awip&") => r#"[{"number":8,"state":"open","draft":true,"merged_at":null,"head":{"label":"o:wip","ref":"wip","sha":"w1"},"base":{"label":"o:main","ref":"main","sha":"b"}}]"#.into(),
             t if t.contains("/pulls/3/commits") => commits(&["a1", "a2"]),
             "/api/v3/repos/o/n/pulls/7" => r#"{"number":7,"state":"closed","merged":true,"merged_at":"2026-01-01T00:00:00Z","head":{"label":"fork:x","ref":"x","sha":"f1"},"base":{"label":"o:main","ref":"main","sha":"b"}}"#.into(),
             _ => return None,
@@ -284,6 +323,7 @@ mod tests {
         assert_eq!(look(&c, "feat", "new"), None);
         assert_eq!(look(&c, "pr/7", "f1"), into(7, "main"), "a checked out pull request, from a fork");
         assert_eq!(look(&c, "pr/8", "f1"), None);
+        assert_eq!(now(&c, "wip", "w1"), Some((8, PullState::Draft)));
     }
 
     #[test]

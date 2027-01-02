@@ -158,7 +158,7 @@ fn hunk_tail(path: &str, hunk: &str) -> AnyElement {
     let lines: Vec<&str> = hunk.split('\n').filter(|l| !l.starts_with("@@")).collect();
     let tail = &lines[lines.len().saturating_sub(4)..];
     let code: Vec<&str> = tail.iter().map(|l| l.get(1..).unwrap_or("")).collect();
-    div().flex().flex_col().py_1().bg(theme::canvas()).font_family(theme::CODE_FONT).text_size(px(11.))
+    div().flex().flex_col().py_1().bg(theme::canvas()).font_family(theme::code_font()).text_size(px(11.))
         .children(tail.iter().zip(super::markdown::highlighted(path, &code)).map(|(l, text)| {
             let mark = l.chars().next().unwrap_or(' ');
             let (bg, c, m) = match mark { '+' => (Some(theme::added_bg()), theme::green(), "+"), '-' => (Some(theme::removed_bg()), theme::red(), "−"), _ => (None, theme::text_faint(), " ") };
@@ -181,7 +181,7 @@ fn inline_comment(c: &ReviewComment, head: &str, d: &PullDetail, cx: &mut Contex
             .tooltip(|w, cx| Tooltip::new("Open in Files").build(w, cx))
             .on_click(cx.listener(move |d, _, w, cx| d.reveal(&path, open_line, w, cx)))
             .child(ui::file_icon(&c.path))
-            .child(div().min_w_0().text_ellipsis_start().whitespace_nowrap().overflow_hidden().font_family(theme::CODE_FONT).text_size(px(11.)).child(c.path.clone()))
+            .child(div().min_w_0().text_ellipsis_start().whitespace_nowrap().overflow_hidden().font_family(theme::code_font()).text_size(px(11.)).child(c.path.clone()))
             .when(line > 0, |d| d.child(div().flex_none().text_size(px(11.)).text_color(theme::text_muted()).child(format!("line {line}"))))
             .when(c.commit_id.as_deref().is_some_and(|s| s != head), |d| d.child(tag("outdated")))
             .child(div().flex_1())
@@ -256,7 +256,7 @@ fn row(e: &Entry, d: &PullDetail, now: i64, cx: &mut Context<PullDetail>) -> Any
                         let msg: SharedString = c.commit.message.clone().into();
                         div().id(SharedString::from(format!("commit-{}", c.sha))).flex().gap_2().text_size(px(12.5))
                             .tooltip(move |w, cx| Tooltip::new(msg.clone()).build(w, cx))
-                            .child(div().flex_none().font_family(theme::CODE_FONT).text_size(px(11.5)).text_color(theme::text_muted()).child(c.sha.chars().take(7).collect::<String>()))
+                            .child(div().flex_none().font_family(theme::code_font()).text_size(px(11.5)).text_color(theme::text_muted()).child(c.sha.chars().take(7).collect::<String>()))
                             .child(div().min_w_0().truncate().child(c.commit.message.lines().next().unwrap_or("").to_string()))
                     })))
                 .into_any_element()
@@ -320,7 +320,7 @@ pub fn render(d: &mut PullDetail, window: &mut Window, cx: &mut Context<PullDeta
             .child(div().flex().items_center().gap_2()
                 .child(div().flex_1().text_size(px(11.5)).text_color(theme::text_faint()).child("Markdown · ⌘↩ to send"))
                 .when(sending, |d| d.child(ui::icon("loader").text_color(theme::text_faint())))
-                .child(ui::pill_primary("comment-send", "Comment", theme::blue()).when(!can_send, |d| d.opacity(0.4))
+                .child(ui::button_primary_if("comment-send", "Comment", can_send)
                     .when(can_send, |d| d.on_click(cx.listener(|d, _, _, cx| d.post_comment(cx)))).test_support()))));
     // Past a readable line length the room goes to what a reviewer checks beside the thread (960 + 290).
     let wide = window.viewport_size().width - px(260.) >= px(MAX_WIDTH + 290.);

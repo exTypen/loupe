@@ -241,11 +241,11 @@ impl Render for RewordSheet {
             .child(ui::card().w(px(560.)).p_4().gap_3().bg(theme::raised())
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Reword {}", &self.sha[..self.sha.len().min(8)])))
                 .child(div().h(px(180.)).p_1().rounded(px(6.)).bg(theme::canvas()).border_1().border_color(theme::border_strong())
-                    .font_family(theme::CODE_FONT).child(Textarea::new(&self.text).appearance(false).h_full()))
+                    .font_family(theme::code_font()).child(Textarea::new(&self.text).appearance(false).h_full()))
                 .child(div().flex().items_center().justify_end().gap_2()
                     .child(ui::kbd("⌘↩"))
-                    .child(ui::pill("reword-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| v.app.update(cx, |a, cx| a.dismiss(cx)))))
-                    .child(ui::pill_primary("reword-ok", "Reword", theme::blue()).when(!ok, |d| d.opacity(0.4))
+                    .child(ui::button_quiet("reword-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| v.app.update(cx, |a, cx| a.dismiss(cx)))))
+                    .child(ui::button_primary_if("reword-ok", "Reword", ok)
                         .when(ok, |d| d.on_click(cx.listener(|v, _, w, cx| v.finish(w, cx)))))))
     }
 }
@@ -337,12 +337,12 @@ impl Render for Planner {
                             }
                             menu
                         }))
-                    .child(div().flex_none().font_family(theme::CODE_FONT).text_size(px(11.)).text_color(theme::text_muted()).child(item.short().to_string()))
+                    .child(div().flex_none().font_family(theme::code_font()).text_size(px(11.)).text_color(theme::text_muted()).child(item.short().to_string()))
                     .child(div().flex_1().min_w_0().truncate().when(drop, |d| d.line_through().text_color(theme::text_muted())).child(subject))
                     .when(is_pushed, |d| d.child(div().id(SharedString::from(format!("pushed-{i}"))).tooltip(|w, cx| Tooltip::new("A remote already has this commit").build(w, cx))
                         .child(ui::icon("cloud").size(px(13.))))))
                 .when_some(editor, |d, e| d.child(div().id(SharedString::from(format!("plan-msg-{i}"))).h(px(64.)).p_1().rounded(px(4.)).bg(theme::canvas()).border_1().border_color(theme::border())
-                    .font_family(theme::CODE_FONT).tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)).child(Textarea::new(&e).appearance(false).h_full())))
+                    .font_family(theme::code_font()).tooltip(move |w, cx| Tooltip::new(tip).build(w, cx)).child(Textarea::new(&e).appearance(false).h_full())))
         }).collect::<Vec<_>>();
         div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(theme::backdrop())
             .track_focus(&self.focus)
@@ -354,11 +354,11 @@ impl Render for Planner {
                         .child(format!("{n} commit{} onto {base}. Newest on top; drag to reorder. Squash and fixup meld into the commit below.", if n == 1 { "" } else { "s" }))))
                 .child(div().id("plan-list").flex_1().min_h_0().overflow_y_scroll().children(rows))
                 .child(div().flex().items_center().gap_2().p_3().border_t_1().border_color(theme::border()).text_size(px(12.5))
-                    .when_some(warning, |d, w| d.child(div().flex().items_center().gap_1p5().min_w_0().text_color(theme::accent())
-                        .child(ui::icon("triangle-alert").size(px(13.)).text_color(theme::accent())).child(div().line_clamp(2).child(w))))
+                    .when_some(warning, |d, w| d.child(div().flex().items_center().gap_1p5().min_w_0().text_color(theme::orange())
+                        .child(ui::icon("triangle-alert").size(px(13.)).text_color(theme::orange())).child(div().line_clamp(2).child(w))))
                     .child(div().flex_1())
-                    .child(ui::pill("plan-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| v.app.update(cx, |a, cx| a.dismiss(cx)))))
-                    .child(ui::pill_primary("plan-start", "Start Rebase", theme::blue()).when(!can_start, |d| d.opacity(0.4))
+                    .child(ui::button_quiet("plan-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| v.app.update(cx, |a, cx| a.dismiss(cx)))))
+                    .child(ui::button_primary_if("plan-start", "Start Rebase", can_start)
                         .when(can_start, |d| d.on_click(cx.listener(|v, _, w, cx| v.start(w, cx)))))))
     }
 }

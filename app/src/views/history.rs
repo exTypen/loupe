@@ -133,7 +133,7 @@ pub(crate) struct DragCommit { sha: String, subject: String }
 struct DragPreview(String);
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().px_2().py_1().max_w(px(300.)).truncate().rounded(theme::RADIUS_ROW).bg(theme::raised()).border_1()
+        div().px_2().py_1().max_w(px(300.)).truncate().rounded(theme::radius_row()).bg(theme::raised()).border_1()
             .border_color(theme::border_strong()).text_size(px(12.)).text_color(theme::text()).child(self.0.clone())
     }
 }
@@ -941,7 +941,7 @@ impl HistoryView {
         let (t1, t2, sha) = (this.clone(), this.clone(), c.sha.clone());
         let menu_commit = c.clone();
         let row = div().id(SharedString::from(format!("commit-{}", c.sha))).relative().flex().w_full().gap(px(9.)).pl(px(6.)).pr_2()
-            .rounded(theme::RADIUS_ROW).cursor_pointer()
+            .rounded(theme::radius_row()).cursor_pointer()
             .when(selected, |d| d.bg(theme::selected()))
             .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
             .when(self.menu_row.as_deref() != Some(c.sha.as_str()), |d| d.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx)))
@@ -951,12 +951,12 @@ impl HistoryView {
             .child(div().pt(px(8.)).flex_none().child(self.avatar(&c.author, &c.email, 26.)))
             .child(div().flex().flex_col().flex_1().min_w_0().py(px(6.)).gap(px(3.))
                 .child(div().flex().items_center().gap_1()
-                    .when(is_head, |d| d.child(div().id("head-dot").size(px(6.)).flex_none().rounded_full().bg(theme::accent())
+                    .when(is_head, |d| d.child(div().id("head-dot").size(px(6.)).flex_none().rounded_full().bg(theme::orange())
                         .tooltip(|w, cx| Tooltip::new("HEAD").build(w, cx))))
                     .child(div().flex_1().min_w_0().truncate().text_color(theme::text())
                         .when(is_head, |d| d.font_weight(FontWeight::SEMIBOLD)).child(c.subject.clone())))
                 .child(div().flex().items_center().gap(px(6.)).text_size(px(11.))
-                    .child(div().flex_none().font_family(theme::CODE_FONT).text_color(theme::text_muted()).child(c.short().to_string()))
+                    .child(div().flex_none().font_family(theme::code_font()).text_color(theme::text_muted()).child(c.short().to_string()))
                     .child(div().flex_1().min_w_0().truncate().text_color(theme::text_muted()).child(c.author.clone()))
                     .child(div().flex_none().text_color(theme::text_faint()).child(sheets::relative(c.date, now))))
                 .when(!c.refs.is_empty(), |d| d.child(ref_badges(&c.sha, &c.refs, selected))))
@@ -1093,7 +1093,7 @@ impl HistoryView {
                 .child(self.avatar(&c.author, &c.email, 18.))
                 .child(div().font_weight(FontWeight::MEDIUM).child(c.author.clone()))
                 .child(div().text_color(theme::text_muted()).child(sheets::abbreviated(c.date)))
-                .child(div().id("copy-sha").flex().items_center().gap_1().cursor_pointer().font_family(theme::CODE_FONT).text_color(theme::text_muted())
+                .child(div().id("copy-sha").flex().items_center().gap_1().cursor_pointer().font_family(theme::code_font()).text_color(theme::text_muted())
                     .hover(|s| s.text_color(theme::text()))
                     .tooltip(|w, cx| Tooltip::new("Copy full SHA").build(w, cx))
                     .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(sha.clone())))
@@ -1103,7 +1103,7 @@ impl HistoryView {
                     let me = me.clone();
                     let tip = if loaded { "Go to parent" } else { "Parent not loaded yet — scroll the list to load more" };
                     let label = p[..p.len().min(8)].to_string();
-                    div().id(SharedString::from(format!("parent-{p}"))).font_family(theme::CODE_FONT).text_color(theme::blue()).cursor_pointer()
+                    div().id(SharedString::from(format!("parent-{p}"))).font_family(theme::code_font()).text_color(theme::blue()).cursor_pointer()
                         .tooltip(move |w, cx| Tooltip::new(tip).build(w, cx))
                         .on_click(move |_, w, cx| if loaded {
                             let p = p.clone();
@@ -1127,7 +1127,7 @@ impl HistoryView {
         let branch = self.branch_name(cx);
         let busy = self.selected_model().is_some_and(|m| m.read(cx).is_busy());
         let button = |id: &str, label: String, tip: Option<String>, primary: Option<gpui_kit::Hsla>, f: Act| {
-            let b = match primary { Some(c) => ui::pill_primary(SharedString::from(id.to_string()), label, c), None => ui::pill(SharedString::from(id.to_string()), label) };
+            let b = match primary { Some(c) => if c == theme::red() { ui::button_danger(SharedString::from(id.to_string()), label) } else { ui::button_primary(SharedString::from(id.to_string()), label) }, None => ui::button(SharedString::from(id.to_string()), label) };
             b.h(px(24.)).when_some(tip, |d, t| d.tooltip(move |w, cx| Tooltip::new(t.clone()).build(w, cx)))
                 .when(busy, |d| d.opacity(0.4))
                 .when(!busy, |d| d.on_click(cx.listener(move |v, _, w, cx| f(v, w, cx))))
@@ -1184,7 +1184,7 @@ impl HistoryView {
             list = list.child(ui::list_row(SharedString::from(format!("tf-{path}")), selected).h(px(24.)).pl(indent + px(15.))
                 .child(ui::file_icon(f.path()))
                 .child(div().flex_1().min_w_0().truncate().child(r.name.clone()))
-                .child(div().flex().flex_none().gap_1().text_size(px(11.)).font_family(theme::CODE_FONT)
+                .child(div().flex().flex_none().gap_1().text_size(px(11.)).font_family(theme::code_font())
                     .when(bin, |d| d.child(div().text_color(theme::text_faint()).child("bin")))
                     .when(adds > 0, |d| d.child(div().text_color(theme::green()).child(format!("+{adds}"))))
                     .when(dels > 0, |d| d.child(div().text_color(theme::red()).child(format!("\u{2212}{dels}"))))
@@ -1203,7 +1203,7 @@ fn ref_badges(sha: &str, refs: &[String], selected: bool) -> AnyElement {
         let (fg, bg) = if selected { (gpui_kit::white(), gpui_kit::white().opacity(0.2)) } else { (tint, tint.opacity(0.12)) };
         let tip = name.clone();
         div().id(SharedString::from(format!("ref-{sha}-{name}"))).flex().items_center().gap_1().px(px(5.)).py(px(1.)).max_w(px(160.)).flex_shrink_0()
-            .rounded(theme::RADIUS_PILL).bg(bg).text_color(fg).text_size(px(10.5)).font_weight(FontWeight::MEDIUM)
+            .rounded(theme::radius_pill()).bg(bg).text_color(fg).text_size(px(10.5)).font_weight(FontWeight::MEDIUM)
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
             .child(ui::icon(icon).size(px(10.)).text_color(fg))
             .child(div().min_w_0().truncate().child(name))
@@ -1211,11 +1211,11 @@ fn ref_badges(sha: &str, refs: &[String], selected: bool) -> AnyElement {
     let parse = |r: &str| {
         let (name, kind) = core_history::parse_ref(r);
         let (icon, tint): (&str, gpui_kit::Hsla) = match kind {
-            RefKind::Head => ("git-branch", theme::accent()),
+            RefKind::Head => ("git-branch", theme::orange()),
             RefKind::Tag => ("tag", gpui_kit::rgb(0xff9500).into()),
             RefKind::Remote => ("cloud", theme::text_muted()),
             RefKind::Local => ("git-branch", theme::green()),
-            RefKind::Other => ("circle-dot", theme::accent()),
+            RefKind::Other => ("circle-dot", theme::orange()),
         };
         (name, icon, tint)
     };
@@ -1225,7 +1225,7 @@ fn ref_badges(sha: &str, refs: &[String], selected: bool) -> AnyElement {
         let rest: Vec<String> = refs[shown..].iter().map(|r| core_history::parse_ref(r).0).collect();
         let tip = rest.join("\n");
         let (fg, bg) = if selected { (gpui_kit::white(), gpui_kit::white().opacity(0.2)) } else { (theme::text_muted(), theme::text_muted().opacity(0.12)) };
-        row = row.child(div().id(SharedString::from(format!("refs-more-{sha}"))).flex_none().px(px(5.)).py(px(1.)).rounded(theme::RADIUS_PILL)
+        row = row.child(div().id(SharedString::from(format!("refs-more-{sha}"))).flex_none().px(px(5.)).py(px(1.)).rounded(theme::radius_pill())
             .bg(bg).text_color(fg).text_size(px(10.5)).font_weight(FontWeight::MEDIUM)
             .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
             .child(format!("+{}", rest.len())));
@@ -1234,13 +1234,13 @@ fn ref_badges(sha: &str, refs: &[String], selected: bool) -> AnyElement {
 }
 
 fn drop_indicator(zone: Zone, fixup: bool) -> AnyElement {
-    let line = || div().absolute().left_0().right_0().h(px(2.)).bg(theme::accent());
+    let line = || div().absolute().left_0().right_0().h(px(2.)).bg(theme::orange());
     match zone {
         Zone::Above => line().top_0().into_any_element(),
         Zone::Below => line().bottom_0().into_any_element(),
-        Zone::Onto => div().absolute().inset_0().rounded(px(5.)).border_2().border_color(theme::accent()).bg(theme::accent().opacity(0.1))
+        Zone::Onto => div().absolute().inset_0().rounded(px(5.)).border_2().border_color(theme::orange()).bg(theme::orange().opacity(0.1))
             .flex().items_center().justify_end().pr(px(6.))
-            .child(div().px(px(6.)).py(px(2.)).rounded(theme::RADIUS_PILL).bg(theme::accent()).text_size(px(10.5))
+            .child(div().px(px(6.)).py(px(2.)).rounded(theme::radius_pill()).bg(theme::orange()).text_size(px(10.5))
                 .font_weight(FontWeight::SEMIBOLD).text_color(gpui_kit::white()).child(if fixup { "Fixup" } else { "Squash" }))
             .into_any_element(),
     }

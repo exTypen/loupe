@@ -491,6 +491,10 @@ pub fn reviewer_states(reviews: &[Review], pr: &PullRequest, github: bool) -> Ve
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InlineComment {
     pub author: String,
+    pub avatar_url: Option<String>,
+    pub created_at: Option<String>,
+    /// The commit it was written on.
+    pub commit_id: Option<String>,
     pub body: String,
     pub new_line: Option<i64>,
     pub old_line: Option<i64>,
@@ -504,6 +508,9 @@ pub fn inline_comments(comments: &[ReviewComment], drafts: &[DraftComment]) -> H
     for c in comments {
         m.entry(c.path.clone()).or_default().push(InlineComment {
             author: c.user.as_ref().map_or("?".into(), |u| u.login.clone()),
+            avatar_url: c.user.as_ref().and_then(|u| u.avatar_url.clone()),
+            created_at: c.created_at.clone(),
+            commit_id: c.commit_id.clone(),
             body: c.body.clone(),
             new_line: (c.position > 0).then_some(c.position),
             old_line: (c.original_position > 0).then_some(c.original_position),
@@ -513,6 +520,9 @@ pub fn inline_comments(comments: &[ReviewComment], drafts: &[DraftComment]) -> H
     for d in drafts {
         m.entry(d.path.clone()).or_default().push(InlineComment {
             author: "You".into(),
+            avatar_url: None,
+            created_at: None,
+            commit_id: None,
             body: d.body.clone(),
             new_line: d.new_line,
             old_line: d.old_line,

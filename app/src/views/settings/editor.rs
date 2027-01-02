@@ -113,7 +113,7 @@ impl Settings {
                 .child(row("Preset", preset))
                 .child(row("Light theme", theme_picker("light-theme", false)))
                 .child(row("Dark theme", theme_picker("dark-theme", true)))
-                .child(foot("Code follows the app's appearance: the light theme in Light mode, the dark one in Dark mode. Loupe is dark-only for now, so diffs use the dark theme.")))
+                .child(foot("Code follows the app's appearance: the light theme in Light mode, the dark one in Dark mode.")))
             .child(ui::card()
                 .child(row("Font", font_picker))
                 .child(row("Size", div().flex().items_center().gap_1()
@@ -161,7 +161,7 @@ fn families(window: &mut Window) -> Arc<Vec<String>> {
 
 /// What "SF Mono (System)" draws with: SF Mono where it's installed as a family, else the app's code font.
 fn system_mono(fonts: &[String]) -> String {
-    if fonts.iter().any(|f| f == "SF Mono") { "SF Mono".into() } else { theme::CODE_FONT.into() }
+    if fonts.iter().any(|f| f == "SF Mono") { "SF Mono".into() } else { theme::code_font().into() }
 }
 
 const PREVIEW: &str = "diff --git a/Sources/Cache.swift b/Sources/Cache.swift
@@ -205,7 +205,7 @@ fn preview(s: &EditorSettings, family: String) -> impl IntoElement {
             let text = f.line_text(i).to_string();
             match l.kind {
                 diff::LineKind::Hunk => div().h(lh).px_3().flex().items_center().bg(tint(pal.hunk_bg)).text_color(tint(pal.meta_foreground))
-                    .font_family(theme::UI_FONT).font_weight(FontWeight::NORMAL).child(text).into_any_element(),
+                    .font_family(theme::ui_font()).font_weight(FontWeight::NORMAL).child(text).into_any_element(),
                 _ => {
                     let (bg, mark) = match l.kind {
                         diff::LineKind::Added => (Some(tint(pal.add_bg)), "+"),

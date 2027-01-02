@@ -94,9 +94,9 @@ impl ChangesView {
     }
 
     pub(crate) fn render_commit_box(&mut self, m: &Entity<WorktreeModel>, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (staged, amend, has_files, msg_empty, busy) = {
+        let (staged, amend, has_files, msg_empty) = {
             let s = &m.read(cx).state;
-            (s.staged().len(), s.amend, !s.files().is_empty(), s.commit_message.is_empty(), s.busy.is_some())
+            (s.staged().len(), s.amend, !s.files().is_empty(), s.commit_message.is_empty())
         };
         let can = self.can_commit(cx);
         let tool = self.ai_tool();
@@ -104,39 +104,33 @@ impl ChangesView {
         let usable = has_files || amend;
         let m2 = m.clone();
         let label = if amend { "Amend".to_string() } else if staged == 0 { "Commit".into() } else { format!("Commit {staged}") };
-        let field = || div().px_2().rounded(theme::RADIUS_ROW).bg(theme::raised()).border_1().border_color(theme::border());
-        div().relative().flex().flex_col().gap_2().p_2p5().flex_none().bg(theme::card())
+        div().relative().flex().flex_col().gap_2().p_3().pt_2p5().flex_none().border_t_1().border_color(theme::border())
             .child(div().flex().items_center().gap_1p5()
-                .child(field().flex_1().h(px(28.)).flex().items_center().child(Input::new(&self.summary).id("commit-summary").appearance(false)))
+                .child(ui::field().flex_1().child(Input::new(&self.summary).id("commit-summary").appearance(false)))
                 // CM-08
                 .when_some(tool, |d, t| d.child(if generating {
-                    div().w(px(20.)).flex().justify_center().child(ui::icon("loader").text_color(theme::text_faint())).into_any_element()
+                    div().w(px(28.)).flex().justify_center().child(ui::icon("loader").text_color(theme::text_faint())).into_any_element()
                 } else {
                     let tip = format!("{} the message with {}, from the staged changes (or all of them when nothing is staged)", if msg_empty { "Write" } else { "Rewrite" }, t.harness.name);
-                    div().id("ai").flex().items_center().justify_center().size(px(24.)).rounded(px(6.)).cursor_pointer().hover(|s| s.bg(theme::hover()))
-                        .child(ui::icon("sparkles").size(px(15.)).text_color(if usable { theme::blue() } else { theme::text_faint() }))
-                        .when(!usable, |d| d.opacity(0.5))
-                        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    let b = if usable { ui::icon_button("ai", "sparkles") }
+                            else { div().id("ai").flex().items_center().justify_center().size(theme::control()).child(ui::icon("sparkles").size(px(16.)).text_color(theme::border_strong())) };
+                    b.tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         .when(usable, |d| d.on_click(cx.listener(move |v, _, _, cx| v.generate(m2.clone(), cx))))
                         .into_any_element()
                 })))
-            .child(field().h(px(56.)).py_1().child(Textarea::new(&self.description).appearance(false).h_full()))
-            .child(div().flex().items_center().gap_2()
-                .child(div().id("amend").flex().items_center().gap_1p5().cursor_pointer().text_size(px(12.5))
-                    .child(ui::icon(if amend { "square-check" } else { "square" }).size(px(14.)))
-                    .child("Amend")
+            .child(ui::field().h(px(58.)).py_1().child(Textarea::new(&self.description).appearance(false).h_full()))
+            .child(div().flex().items_center().gap_1p5()
+                .child(ui::checkbox("amend", amend, "Amend")
                     .on_click(cx.listener(|v, _, _, cx| if let Some(m) = v.selected() { m.update(cx, |m, cx| { let on = !m.state.amend; m.set_amend(on, cx) }) })))
                 .child(div().flex_1())
-                .child(ui::pill("stash", "Stash…").h(px(26.))
-                    .when(!has_files, |d| d.opacity(0.4))
+                .when(has_files, |d| d.child(ui::button_quiet("stash", "Stash…")
                     .tooltip(|w, cx| Tooltip::new("Set all changes aside without committing them").build(w, cx))
-                    .when(has_files, |d| d.on_click(cx.listener(|v, _, w, cx| {
+                    .on_click(cx.listener(|v, _, w, cx| {
                         v.stash_open = !v.stash_open;
                         if v.stash_open { v.stash_msg.update(cx, |i, cx| i.focus(w, cx)) }
                         cx.notify()
                     }))))
-                .child(ui::pill_primary("commit", label, theme::blue()).h(px(26.)).min_w(px(70.))
-                    .when(!can || busy, |d| d.opacity(0.4))
+                .child(ui::button_primary_if("commit", label, can).min_w(px(70.))
                     .when(can, |d| d.on_click(cx.listener(|v, _, _, cx| v.commit(cx))))))
             .when(self.stash_open && has_files, |d| d.child(self.stash_popover(cx)))
             .into_any_element()
@@ -144,17 +138,12 @@ impl ChangesView {
 
     /// SS-01: over the box, above the button.
     fn stash_popover(&self, cx: &mut Context<Self>) -> AnyElement {
-        let on = self.stash_untracked;
-        div().absolute().bottom(px(44.)).right(px(10.)).w(px(288.)).p_3().flex().flex_col().gap_2p5()
-            .rounded(theme::RADIUS_CARD).bg(theme::raised()).border_1().border_color(theme::border_strong()).shadow_lg()
+        ui::floating().absolute().bottom(px(48.)).right(px(10.)).w(px(288.)).p_3().gap_2p5()
             .on_mouse_down_out(cx.listener(|v, _, _, cx| { v.stash_open = false; cx.notify() }))
-            .child(div().h(px(28.)).px_2().flex().items_center().rounded(theme::RADIUS_ROW).bg(theme::canvas()).border_1().border_color(theme::border())
-                .child(Input::new(&self.stash_msg).appearance(false)))
-            .child(div().id("stash-untracked").flex().items_center().gap_1p5().cursor_pointer().text_size(px(12.5))
-                .child(ui::icon(if on { "square-check" } else { "square" }).size(px(14.)))
-                .child("Include untracked files")
+            .child(ui::field().child(Input::new(&self.stash_msg).appearance(false)))
+            .child(ui::checkbox("stash-untracked", self.stash_untracked, "Include untracked files")
                 .on_click(cx.listener(|v, _, _, cx| { v.stash_untracked = !v.stash_untracked; cx.notify() })))
-            .child(div().flex().justify_end().child(ui::pill_primary("stash-go", "Stash", theme::blue()).h(px(26.))
+            .child(div().flex().justify_end().child(ui::button_primary("stash-go", "Stash")
                 .on_click(cx.listener(|v, _, _, cx| v.stash_all(cx)))))
             .into_any_element()
     }

@@ -156,7 +156,7 @@ pub fn inline(s: &str) -> (String, Vec<(Range<usize>, HighlightStyle)>) {
         if rest.starts_with('`') && let Some(end) = rest[1..].find('`') {
             let start = out.len();
             out.push_str(&rest[1..1 + end]);
-            hl.push((start..out.len(), style(&|h| { h.color = Some(theme::accent()); h.background_color = Some(theme::raised()) })));
+            hl.push((start..out.len(), style(&|h| { h.color = Some(theme::orange()); h.background_color = Some(theme::raised()) })));
             i += end + 2;
             continue;
         }
@@ -231,8 +231,7 @@ fn styled(s: &str) -> StyledText {
 /// Lines of a file at `path` with the code theme's token colours, tokenized in order (state carries across lines).
 pub(super) fn highlighted(path: &str, lines: &[&str]) -> Vec<StyledText> {
     use loupe_code::syntax::{Language, State, tokenize};
-    let colors = loupe_code::theme::CodeTheme::named(
-        &loupe_forge::settings::shared().string(loupe_code::theme::EditorSettings::KEY_DARK_THEME).unwrap_or_default(), true).tokens;
+    let colors = crate::state::adapt::code_theme().tokens;
     let lang = Language::for_path(path);
     let mut st = State::default();
     lines.iter().map(|l| {
@@ -250,7 +249,7 @@ fn code_block(lang: &str, text: &str) -> AnyElement {
     let shown = lines.len().min(30);
     let path = format!("x.{}", if lang.is_empty() { "txt" } else { lang });
     div().flex().flex_col().w_full().px_3().py_2().rounded(px(6.)).bg(theme::card()).border_1().border_color(theme::border())
-        .font_family(theme::CODE_FONT).text_size(px(12.)).overflow_hidden()
+        .font_family(theme::code_font()).text_size(px(12.)).overflow_hidden()
         .children(highlighted(&path, &lines[..shown]).into_iter().map(|t| div().whitespace_nowrap().min_h(px(17.)).child(t)))
         .when(lines.len() > shown, |d| d.child(div().text_color(theme::text_faint()).child(format!("… {} more lines", lines.len() - shown))))
         .into_any_element()

@@ -11,7 +11,7 @@ pub const NODE_Y: f32 = 21.;
 /// Lane 0, the main line, is the accent; the others cycle (SwiftUI's green, purple, pink, teal, yellow, red, indigo,
 /// mint, cyan, brown, orange).
 pub fn lane_color(i: usize) -> Hsla {
-    if i == 0 { return theme::accent() }
+    if i == 0 { return theme::look() }
     const P: [u32; 11] = [0x34c759, 0xaf52de, 0xff2d55, 0x30b0c7, 0xffcc00, 0xff3b30, 0x5856d6, 0x00c7be, 0x32ade6, 0xa2845e, 0xff9500];
     gpui_kit::rgb(P[(i - 1) % P.len()]).into()
 }

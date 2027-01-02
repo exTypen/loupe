@@ -515,6 +515,78 @@ pub fn load_diff(dir: &Path, f: &FileChange, full: bool, cancel: Option<&Cancel>
     Ok(if full { crate::diff::whole_file(d) } else { d })
 }
 
+/// How much a file changed, for the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCounts { Text { added: u32, removed: u32 }, Binary }
+
+/// Past this many files the list goes without counts.
+pub const COUNTED_FILES: usize = 2000;
+/// A new file larger than this isn't read just to count its lines.
+const COUNTED_BYTES: u64 = 1 << 20;
+
+/// The line counts of a status' files by `FileChange::id`: a `git diff --numstat` per side that has changes, new files
+/// read from disk. Files Git LFS keeps count as binary: their diff is of the pointer. A file that can't be counted (a
+/// conflict, a submodule, unreadable) is left out.
+pub fn line_counts(dir: &Path, files: &[FileChange], lfs: bool, cancel: Option<&Cancel>) -> HashMap<String, LineCounts> {
+    let mut out = HashMap::new();
+    if files.len() > COUNTED_FILES { return out }
+    for staged in [false, true] {
+        let wanted: HashSet<&str> = files.iter().filter(|f| f.staged == staged && f.submodule.is_none() && !matches!(f.kind, Kind::Untracked | Kind::Conflicted)).map(|f| f.path.as_str()).collect();
+        if wanted.is_empty() { continue }
+        let mut args = vec!["diff", "--numstat", "-z", "-M", "--no-ext-diff"];
+        if staged { args.push("--cached") }
+        let mut g = git::git(dir, args);
+        if let Some(c) = cancel { g = g.cancel(c) }
+        let Ok(data) = g.run() else { continue };
+        for (path, c) in parse_numstat(&data) {
+            if wanted.contains(path.as_str()) { out.insert(format!("{}{path}", if staged { "S:" } else { "W:" }), c); }
+        }
+    }
+    for f in files.iter().filter(|f| f.kind == Kind::Untracked && f.submodule.is_none()) {
+        if cancel.is_some_and(Cancel::is_cancelled) { return out }
+        let p = dir.join(&f.path);
+        if !std::fs::symlink_metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= COUNTED_BYTES) { continue }
+        let Ok(data) = std::fs::read(&p) else { continue };
+        let lines = data.iter().filter(|&&b| b == b'\n').count() + (!data.is_empty() && !data.ends_with(b"\n")) as usize;
+        // git's own test for a binary file: a NUL near the start.
+        let c = if data[..data.len().min(8000)].contains(&0) { LineCounts::Binary } else { LineCounts::Text { added: lines as u32, removed: 0 } };
+        out.insert(f.id(), c);
+    }
+    if lfs {
+        for p in lfs_paths(dir, files) {
+            for id in [format!("S:{p}"), format!("W:{p}")] { if let Some(c) = out.get_mut(&id) { *c = LineCounts::Binary } }
+        }
+    }
+    out
+}
+
+/// The paths of `files` whose filter is LFS.
+fn lfs_paths(dir: &Path, files: &[FileChange]) -> Vec<String> {
+    let input = files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join("\0");
+    let out = git::git(dir, ["check-attr", "-z", "--stdin", "filter"]).stdin(input.as_bytes()).string().unwrap_or_default();
+    out.split('\0').collect::<Vec<_>>().chunks_exact(3).filter(|c| c[2] == "lfs").map(|c| c[0].to_string()).collect()
+}
+
+/// `git diff --numstat -z`: "added TAB removed TAB path NUL", a rename's path empty and followed by the old and the new.
+fn parse_numstat(data: &[u8]) -> Vec<(String, LineCounts)> {
+    let text = String::from_utf8_lossy(data);
+    let mut it = text.split('\0');
+    let mut out = vec![];
+    while let Some(rec) = it.next() {
+        let mut f = rec.splitn(3, '\t');
+        let (Some(a), Some(r), Some(path)) = (f.next(), f.next(), f.next()) else { continue };
+        let path = if path.is_empty() { it.next(); it.next().unwrap_or_default() } else { path };
+        let c = match (a.parse(), r.parse()) { (Ok(added), Ok(removed)) => LineCounts::Text { added, removed }, _ => LineCounts::Binary };
+        out.push((path.to_string(), c));
+    }
+    out
+}
+
+/// The commits of HEAD its upstream hasn't, newest first.
+pub fn unpushed(dir: &Path, limit: usize) -> Vec<crate::history::Commit> {
+    crate::history::log(dir, &["@{upstream}..HEAD".into()], "", 0, limit, None).unwrap_or_default()
+}
+
 // MARK: - Actions on a worktree
 // Each blocks and records its undo. The UI shows `busy` while one runs, puts an error in `error`, then refreshes.
 
@@ -690,6 +762,34 @@ mod tests {
     fn commit_all(dir: &Path, m: &str) {
         git::run(dir, ["add", "."]).unwrap();
         git::run(dir, ["commit", "-qm", m]).unwrap();
+    }
+
+    #[test]
+    fn counts_lines_of_every_kind_of_change() {
+        let d = repo();
+        let dir = d.path();
+        let w = |n: &str, t: &[u8]| std::fs::write(dir.join(n), t).unwrap();
+        w("a.txt", b"1\n2\n3\n");
+        w("old.txt", b"one\ntwo\nthree\nfour\nfive\n");
+        w("pic.bin", b"\0\x01");
+        w(".gitattributes", b"*.psd filter=lfs\n");
+        commit_all(dir, "base");
+        w("a.txt", b"1\n2\n3\n4\n");
+        git::run(dir, ["add", "a.txt"]).unwrap();
+        w("a.txt", b"1\n3\n4\n");
+        git::run(dir, ["mv", "old.txt", "new name.txt"]).unwrap();
+        w("pic.bin", b"\0\x02");
+        w("new.txt", b"x\ny");
+        w("new.bin", b"\0");
+        w("art.psd", b"pointer\n");
+        let files = git::status(dir).unwrap().files;
+        let c = line_counts(dir, &files, true, None);
+        let text = |added, removed| Some(&LineCounts::Text { added, removed });
+        assert_eq!((c.get("S:a.txt"), c.get("W:a.txt")), (text(1, 0), text(0, 1)));
+        assert_eq!(c.get("S:new name.txt"), text(0, 0));
+        assert_eq!((c.get("W:pic.bin"), c.get("W:new.bin"), c.get("W:art.psd")), (Some(&LineCounts::Binary), Some(&LineCounts::Binary), Some(&LineCounts::Binary)));
+        assert_eq!(c.get("W:new.txt"), text(2, 0));
+        assert!(unpushed(dir, 10).is_empty(), "no upstream");
     }
 
     #[test]

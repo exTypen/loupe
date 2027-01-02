@@ -66,9 +66,9 @@ impl Render for Dialog {
         let buttons = self.buttons.iter().enumerate().map(|(i, (label, role, _))| {
             let me = me.clone();
             let b = match role {
-                Role::Cancel => ui::pill(SharedString::from(format!("dialog-{i}")), label.clone()),
-                Role::Default => ui::pill_primary(SharedString::from(format!("dialog-{i}")), label.clone(), theme::blue()),
-                Role::Destructive => ui::pill_primary(SharedString::from(format!("dialog-{i}")), label.clone(), theme::red()),
+                Role::Cancel => ui::button(SharedString::from(format!("dialog-{i}")), label.clone()),
+                Role::Default => ui::button_primary(SharedString::from(format!("dialog-{i}")), label.clone()),
+                Role::Destructive => ui::button_danger(SharedString::from(format!("dialog-{i}")), label.clone()),
             };
             b.on_click(move |_, w, cx| me.update(cx, |v, cx| v.press(i, w, cx)))
         }).collect::<Vec<_>>();

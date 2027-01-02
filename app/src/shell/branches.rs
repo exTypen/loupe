@@ -101,7 +101,7 @@ impl Render for BranchPicker {
             .on_mouse_down(MouseButton::Left, cx.listener(|_, _, _, cx| cx.emit(DismissEvent)))
             .capture_key_down(cx.listener(|_, e: &gpui_kit::KeyDownEvent, _, cx| if e.keystroke.key == "escape" { cx.emit(DismissEvent); cx.stop_propagation() }))
             .child(div().absolute().top(px(44.)).left(px(90.)).w(px(340.)).h(px(420.)).flex().flex_col().overflow_hidden()
-                .bg(theme::raised()).border_1().border_color(theme::border_strong()).rounded(theme::RADIUS_CARD).shadow_lg()
+                .bg(theme::raised()).border_1().border_color(theme::border_strong()).rounded(theme::radius_card()).shadow_lg()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().p_2().child(Input::new(&self.input)))
                 .when_some(self.error.clone(), |d, e| d.child(div().px_2().pb_1p5().text_size(px(12.)).text_color(theme::red()).child(e)))

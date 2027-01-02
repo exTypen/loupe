@@ -137,7 +137,7 @@ impl WorktreeModel {
         }
         if file.is_none() { self.diff = None }
         if locks_due { self.load_lfs_locks(cx) }
-        let st = Status { changes: self.state.change_count(), ahead: self.state.ahead as usize, behind: self.state.behind as usize, merged: self.state.is_merged, merged_pull: None };
+        let st = Status { changes: self.state.change_count(), ahead: self.state.ahead as usize, behind: self.state.behind as usize, merged: self.state.is_merged, ..Default::default() };
         let path = self.path_str();
         if let Some(app) = self.app.upgrade() { cx.defer(move |cx| app.update(cx, |a, cx| a.set_status(&path, st, cx))) }
         cx.notify();

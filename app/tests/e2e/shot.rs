@@ -21,6 +21,8 @@ pub fn check(name: &str, img: &RgbaImage) -> Result<(), String> {
         return Ok(());
     }
     let Ok(base) = image::open(&path).map(|i| i.to_rgba8()) else {
+        std::fs::create_dir_all(out_dir()).unwrap();
+        img.save(out_dir().join(format!("{name}.actual.png"))).unwrap();
         return Err(format!("no baseline {} (UPDATE_BASELINE=1 writes it)", path.display()));
     };
     let fail = |why: String, diff: Option<RgbaImage>| {

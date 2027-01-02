@@ -7,6 +7,7 @@ edition = "2024"
 
 [workspace.dependencies]
 gpui-kit = "0.10.0"
+gpui-ui = { git = "https://github.com/exTypen/gpui-ui", rev = "0a388decc77070c7b9d1cb4be540bab4f8f429fd" }
 loupe-core = { path = "crates/core" }
 loupe-forge = { path = "crates/forge" }
 loupe-code = { path = "crates/code" }

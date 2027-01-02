@@ -64,12 +64,19 @@ fn highlight(f: &diff::FileDiff, lang: &Language) -> Syntax {
     }).collect()
 }
 
-/// The code theme the diffs draw their syntax in: "editorDarkTheme" (the app is dark-only).
+/// The code theme of the app's look: "editorDarkTheme" or "editorLightTheme".
+pub fn code_theme() -> &'static loupe_code::theme::CodeTheme {
+    use loupe_code::theme::{CodeTheme, EditorSettings as E};
+    let dark = crate::theme::dark();
+    let id = loupe_forge::settings::shared().string(if dark { E::KEY_DARK_THEME } else { E::KEY_LIGHT_THEME }).unwrap_or_default();
+    CodeTheme::named(&id, dark)
+}
+
+/// Gives the diffs the code theme and the editor font.
 pub fn apply_code_theme() {
     use loupe_code::theme::EditorSettings as E;
+    diff::set_token_colors(code_theme().tokens);
     let p = loupe_forge::settings::shared();
-    let id = p.string(E::KEY_DARK_THEME).unwrap_or_default();
-    diff::set_token_colors(loupe_code::theme::CodeTheme::named(&id, true).tokens);
     // ST-08: the font, size and line height too (Settings › Editor calls this on every change).
     let d = E::default();
     let e = E { font_family: p.string(E::KEY_FONT).unwrap_or(d.font_family), font_size: p.f64(E::KEY_FONT_SIZE).unwrap_or(d.font_size),

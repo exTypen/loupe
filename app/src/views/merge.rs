@@ -23,7 +23,7 @@ use gpui_kit::{
 use loupe_core::conflicts::{self, MergeLabels};
 use loupe_core::git::Kind;
 use loupe_core::merge3::{ConflictKind, ConflictStages};
-use loupe_core::model::{self as core_model, ConflictSide, GitOperation};
+use loupe_core::model::{self as core_model, ConflictSide};
 use loupe_forge::{ai, settings};
 
 pub use session::{Loaded, Role, Session, Side, Take, Tint};
@@ -114,25 +114,14 @@ pub fn banner(model: &Entity<WorktreeModel>, cx: &App) -> Option<AnyElement> {
         else if s.operation.is_none() { String::new() } else { "All conflicts are resolved.".into() };
     let busy = s.busy.is_some();
     let (m1, m2) = (model.clone(), model.clone());
-    Some(div().flex().items_center().gap_2p5().px_3().py_2().flex_none()
-        .bg(if n > 0 { theme::orange() } else { theme::green() }.opacity(0.08)).border_b_1().border_color(theme::border())
-        .child(ui::icon(icon).text_color(color))
-        .child(div().flex().flex_col().flex_1().min_w_0().gap_px()
-            .child(tip(div().id("op-title").truncate().font_weight(FontWeight::MEDIUM).text_size(theme::UI_SIZE).text_color(theme::text())
-                .child(title.clone()), Some(title)))
-            .when(!subtitle.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(theme::text_muted()).child(subtitle))))
+    Some(ui::banner(icon, color, title, subtitle)
         .when_some(s.operation, |d, op| d
-            .child(button("op-abort", format!("Abort {}", abort_name(op)), Some(format!("Go back to how things were before the {}", op.command())), !busy)
+            .child(button("op-abort", format!("Abort {}", op.command()), Some(format!("Go back to how things were before the {}", op.command())), !busy)
                 .on_click(move |_, _, cx| m1.update(cx, |m, cx| m.finish_operation(true, cx).detach())))
             .child(button_primary("op-continue", "Continue".into(),
                 Some(if n > 0 { "Resolve the conflicts first".into() } else { format!("Finish the {}", op.command()) }), n == 0 && !busy)
                 .on_click(move |_, _, cx| m2.update(cx, |m, cx| m.finish_operation(false, cx).detach()))))
         .into_any_element())
-}
-
-/// "Merge", "Cherry-pick" (Swift's `.capitalized` gave "Cherry-Pick", FLOWS §14), "Revert", "Rebase".
-fn abort_name(op: GitOperation) -> &'static str {
-    match op { GitOperation::Merge => "Merge", GitOperation::CherryPick => "Cherry-pick", GitOperation::Revert => "Revert", GitOperation::Rebase => "Rebase" }
 }
 
 type Button = gpui_kit::Stateful<gpui_kit::Div>;
@@ -147,11 +136,11 @@ fn small(d: Button, enabled: bool) -> Button {
 
 /// A small pill that takes clicks only when enabled.
 fn button(id: &str, label: String, help: Option<String>, enabled: bool) -> Gated {
-    Gated(tip(small(ui::pill(SharedString::from(id.to_string()), label), enabled), help), enabled)
+    Gated(tip(small(ui::button(SharedString::from(id.to_string()), label), enabled), help), enabled)
 }
 
 fn button_primary(id: &str, label: String, help: Option<String>, enabled: bool) -> Gated {
-    Gated(tip(small(ui::pill_primary(SharedString::from(id.to_string()), label, theme::blue()), enabled), help), enabled)
+    Gated(tip(small(ui::button_primary(SharedString::from(id.to_string()), label), enabled), help), enabled)
 }
 
 struct Gated(Button, bool);
@@ -193,6 +182,8 @@ pub struct MergeEditor {
     confirm_reset: bool,
     ai: Option<ai::Selected>,
     stepped: bool,
+    /// The look the syntax colours below were picked for.
+    dark: bool,
     /// MG-04: each pane's syntax colours, set again when its text is replaced.
     syntax: HashMap<Role, TextDecorationCollection>,
     _subs: Vec<Subscription>,
@@ -219,7 +210,7 @@ impl MergeEditor {
         let mut v = MergeEditor {
             app, worktree, path, model, focus: cx.focus_handle(), loaded: None, s: None, panes: None, survivor: None,
             starts: HashMap::new(), show_base: false, known: None, status_version, write: None, write_now: false, loading: None,
-            reveal: false, suggesting: None, proposal: None, confirm_reset: false, ai: None, stepped: false, syntax: HashMap::new(), _subs: subs,
+            reveal: false, suggesting: None, proposal: None, confirm_reset: false, ai: None, stepped: false, dark: theme::dark(), syntax: HashMap::new(), _subs: subs,
         };
         v.load(window, cx);
         cx.spawn(async move |this, cx| {
@@ -562,7 +553,7 @@ fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 
 fn scroll_to_row(e: &Entity<EditorState>, row: usize, cx: &mut App) {
     e.update(cx, |e, cx| {
-        let lh = e.line_height().unwrap_or(theme::CODE_LINE_HEIGHT);
+        let lh = e.line_height().unwrap_or(theme::code_line_height());
         let h = e.input_bounds().size.height;
         let y = (lh * row as f32 - h / 4.).max(px(0.));
         e.set_scroll_offset(point(px(0.), -y), cx);
@@ -571,10 +562,9 @@ fn scroll_to_row(e: &Entity<EditorState>, row: usize, cx: &mut App) {
 
 /// The code theme's token colours over the text, line by line with the tokenizer's state carried along.
 fn syntax_decorations(text: &str, path: &str) -> Vec<TextDecoration> {
-    use loupe_code::{syntax, theme::{CodeTheme, EditorSettings}};
+    use loupe_code::syntax;
     let Some(lang) = syntax::Language::for_path(path) else { return vec![] };
-    let id = settings::shared().string(EditorSettings::KEY_DARK_THEME).unwrap_or_default();
-    let colors = CodeTheme::named(&id, true).tokens;
+    let colors = crate::state::adapt::code_theme().tokens;
     let (mut state, mut at, mut out) = (syntax::State::default(), 0, vec![]);
     for line in text.split_inclusive('\n') {
         for t in syntax::tokenize(line.strip_suffix('\n').unwrap_or(line), lang, &mut state) {
@@ -673,7 +663,7 @@ impl MergeEditor {
         let (n, unresolved, current, markers_left) = s.map_or((0, 0, 0, true), |s| (s.conflict_count(), s.unresolved_count(), s.current, s.markers_left));
         let tool = l.and_then(|l| l.merge_tool.clone());
         div().flex().items_center().gap_2().px_3().h(px(38.)).flex_none().bg(theme::sidebar()).border_b_1().border_color(theme::border())
-            .text_size(theme::UI_SIZE)
+            .text_size(theme::ui_size())
             .child(ui::icon("triangle-alert").text_color(theme::orange()))
             .child(div().min_w_0().flex_shrink(1.).truncate().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(self.path.clone()))
             .when(kind == Some(ConflictKind::BothAdded), |d| d.child(div().flex_none().text_color(theme::text_muted()).child("added on both sides")))
@@ -713,10 +703,10 @@ impl MergeEditor {
         }
         let (o, t) = (labels.ours.clone(), labels.theirs.clone());
         bar = bar.child(div().text_color(theme::text_muted()).child(format!("· Conflict {}", s.current + 1)))
-            .child(tip(small(ui::pill("take-ours", format!("Use {o}")), true), Some("⌥⌘←".into())).on_click(cx.listener(|v, _, w, cx| v.take(Take::Ours, w, cx))))
-            .child(tip(small(ui::pill("take-theirs", format!("Use {t}")), true), Some("⌥⌘→".into())).on_click(cx.listener(|v, _, w, cx| v.take(Take::Theirs, w, cx))))
-            .child(small(ui::pill("take-ot", format!("{o}, Then {t}")), true).on_click(cx.listener(|v, _, w, cx| v.take(Take::OursThenTheirs, w, cx))))
-            .child(small(ui::pill("take-to", format!("{t}, Then {o}")), true).on_click(cx.listener(|v, _, w, cx| v.take(Take::TheirsThenOurs, w, cx))))
+            .child(tip(small(ui::button("take-ours", format!("Use {o}")), true), Some("⌥⌘←".into())).on_click(cx.listener(|v, _, w, cx| v.take(Take::Ours, w, cx))))
+            .child(tip(small(ui::button("take-theirs", format!("Use {t}")), true), Some("⌥⌘→".into())).on_click(cx.listener(|v, _, w, cx| v.take(Take::Theirs, w, cx))))
+            .child(small(ui::button("take-ot", format!("{o}, Then {t}")), true).on_click(cx.listener(|v, _, w, cx| v.take(Take::OursThenTheirs, w, cx))))
+            .child(small(ui::button("take-to", format!("{t}, Then {o}")), true).on_click(cx.listener(|v, _, w, cx| v.take(Take::TheirsThenOurs, w, cx))))
             .child(button("take-base", "Use Base".into(), Some("The lines as they were before either side changed them".into()), s.can_use_base(s.current))
                 .on_click(cx.listener(|v, _, w, cx| v.take(Take::Base, w, cx))))
             .child(button("take-markers", "Restore".into(), Some("Put the conflict markers back".into()), true)
@@ -725,13 +715,13 @@ impl MergeEditor {
             bar = bar.child(if self.suggesting.is_some() {
                 div().flex().items_center().gap_1().px_2().text_color(theme::text_muted()).child(ui::icon("loader")).child("Suggesting…").into_any_element()
             } else {
-                tip(small(ui::pill("suggest", "Suggest"), true).child(ui::icon("sparkles").size(px(12.))), Some(format!("Ask {} for a merge of this conflict; you review it before it goes in", h.harness.name)))
+                tip(small(ui::button("suggest", "Suggest"), true).child(ui::icon("sparkles").size(px(12.))), Some(format!("Ask {} for a merge of this conflict; you review it before it goes in", h.harness.name)))
                     .on_click(cx.listener(|v, _, _, cx| v.suggest(cx))).into_any_element()
             });
         }
         bar.child(div().flex_1())
             .child(div().truncate().text_color(theme::text_faint()).child("Click lines above to pick them"))
-            .when(s.unresolved_count() > 0, |d| d.child(small(ui::pill("next-unresolved", "Next Unresolved"), true)
+            .when(s.unresolved_count() > 0, |d| d.child(small(ui::button("next-unresolved", "Next Unresolved"), true)
                 .on_click(cx.listener(|v, _, w, cx| if let Some(k) = v.s.as_ref().and_then(|s| s.next_unresolved()) { v.focus_conflict(k, w, cx) }))))
             .into_any_element()
     }
@@ -740,15 +730,15 @@ impl MergeEditor {
         let (text, _) = self.proposal.as_ref()?;
         // Opens upwards from the chunk bar's Suggest, over the panes, which have the room the result may not.
         Some(div().absolute().bottom(px(4.)).left(px(120.)).w(px(548.)).p_3p5().flex().flex_col().gap_2()
-            .bg(theme::raised()).border_1().border_color(theme::border_strong()).rounded(theme::RADIUS_CARD).shadow_lg()
+            .bg(theme::raised()).border_1().border_color(theme::border_strong()).rounded(theme::radius_card()).shadow_lg()
             .child(div().font_weight(FontWeight::SEMIBOLD).text_size(px(13.)).text_color(theme::text()).child("Suggested merge"))
             .child(div().id("proposal-text").w(px(520.)).h(px(260.)).overflow_scroll().p_1p5().rounded(px(6.)).bg(theme::card())
-                .font_family(theme::CODE_FONT).text_size(theme::CODE_SIZE).text_color(theme::text()).whitespace_nowrap()
-                .children(text.split('\n').map(|l| div().min_h(theme::CODE_LINE_HEIGHT).child(l.to_string()))))
+                .font_family(theme::code_font()).text_size(theme::code_size()).text_color(theme::text()).whitespace_nowrap()
+                .children(text.split('\n').map(|l| div().min_h(theme::code_line_height()).child(l.to_string()))))
             .child(div().text_size(px(11.5)).text_color(theme::text_muted()).child("Check it before you use it: it replaces this conflict in the result, and ⌘Z takes it back."))
             .child(div().flex().gap_2().justify_end()
-                .child(small(ui::pill("proposal-discard", "Discard"), true).on_click(cx.listener(|v, _, _, cx| { v.proposal = None; cx.notify() })))
-                .child(small(ui::pill_primary("proposal-use", "Use Suggestion", theme::blue()), true).on_click(cx.listener(|v, _, w, cx| v.accept_proposal(w, cx)))))
+                .child(small(ui::button_quiet("proposal-discard", "Discard"), true).on_click(cx.listener(|v, _, _, cx| { v.proposal = None; cx.notify() })))
+                .child(small(ui::button_primary("proposal-use", "Use Suggestion"), true).on_click(cx.listener(|v, _, w, cx| v.accept_proposal(w, cx)))))
             .into_any_element())
     }
 
@@ -800,20 +790,20 @@ impl MergeEditor {
                 if let Some((_, sha)) = l.stages.entries.get(&st).cloned() {
                     let name = if st == 2 { &labels.ours } else { &labels.theirs };
                     let sha2 = sha.clone();
-                    buttons = buttons.child(tip(ui::pill(SharedString::from(format!("sub-{st}")), format!("Use {name} · {}", &sha[..sha.len().min(8)])), Some(format!("Record the submodule at {sha}")))
+                    buttons = buttons.child(tip(ui::button(SharedString::from(format!("sub-{st}")), format!("Use {name} · {}", &sha[..sha.len().min(8)])), Some(format!("Record the submodule at {sha}")))
                         .on_click(cx.listener(move |v, _, _, cx| v.use_submodule(sha2.clone(), cx))));
                 }
             },
             ConflictKind::DeletedByUs | ConflictKind::DeletedByThem | ConflictKind::AddedByUs | ConflictKind::AddedByThem => {
                 let side = keep_side(kind);
                 buttons = buttons
-                    .child(ui::pill_primary("keep-file", "Keep File", theme::blue()).on_click(cx.listener(move |v, _, _, cx| v.resolve(Some(side), cx))))
-                    .child(ui::pill_primary("delete-file", "Delete File", theme::red()).on_click(cx.listener(|v, _, _, cx| v.delete_file(cx))));
+                    .child(ui::button_primary("keep-file", "Keep File").on_click(cx.listener(move |v, _, _, cx| v.resolve(Some(side), cx))))
+                    .child(ui::button_danger("delete-file", "Delete File").on_click(cx.listener(|v, _, _, cx| v.delete_file(cx))));
             }
             _ => {
                 buttons = buttons
-                    .child(ui::pill("use-ours", format!("Use {}", labels.ours)).on_click(cx.listener(|v, _, _, cx| v.resolve(Some(ConflictSide::Current), cx))))
-                    .child(ui::pill("use-theirs", format!("Use {}", labels.theirs)).on_click(cx.listener(|v, _, _, cx| v.resolve(Some(ConflictSide::Incoming), cx))));
+                    .child(ui::button("use-ours", format!("Use {}", labels.ours)).on_click(cx.listener(|v, _, _, cx| v.resolve(Some(ConflictSide::Current), cx))))
+                    .child(ui::button("use-theirs", format!("Use {}", labels.theirs)).on_click(cx.listener(|v, _, _, cx| v.resolve(Some(ConflictSide::Incoming), cx))));
             }
         }
         let survivor = self.survivor.clone().filter(|_| kind != ConflictKind::Submodule && !l.binary);
@@ -836,8 +826,8 @@ impl MergeEditor {
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(format!("Bring back the conflicts in {name}?")))
                 .child(div().text_size(px(12.)).text_color(theme::text_muted()).child("Your edits to the result are lost."))
                 .child(div().flex().justify_end().gap_2()
-                    .child(ui::pill("reset-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| { v.confirm_reset = false; cx.notify() })))
-                    .child(ui::pill_primary("reset-confirm", "Reset File", theme::red()).on_click(cx.listener(|v, _, w, cx| v.reset(w, cx))))))
+                    .child(ui::button_quiet("reset-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| { v.confirm_reset = false; cx.notify() })))
+                    .child(ui::button_danger("reset-confirm", "Reset File").on_click(cx.listener(|v, _, w, cx| v.reset(w, cx))))))
     }
 }
 
@@ -857,6 +847,11 @@ fn byte_count(b: usize) -> String {
 
 impl Render for MergeEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The token colours are baked into the editors' decorations: light/dark changed, so bake them again.
+        if self.dark != theme::dark() {
+            self.dark = theme::dark();
+            cx.defer_in(window, |v, _, cx| { for r in [Role::Ours, Role::Theirs, Role::Base, Role::Result] { v.highlight(r, cx) } });
+        }
         // The panes are laid out now: scroll them to the first conflict (MergeEditor's `.task { focus }`).
         let laid_out = |p: &Panes| p.result.read(cx).line_height().is_some();
         if self.reveal && (self.s.is_none() || self.panes.as_ref().is_some_and(laid_out)) {
@@ -896,7 +891,7 @@ impl Render for MergeEditor {
         // Below the title bar (42 pt), which stays usable; the editor covers the sidebar and Changes.
         div().id("merge-editor").track_focus(&self.focus).key_context("MergeEditor").occlude().absolute().top(px(42.)).left_0().right_0().bottom_0()
             .border_t_1().border_color(theme::border()).flex().flex_col().bg(theme::canvas())
-            .font_family(theme::UI_FONT).text_size(theme::UI_SIZE)
+            .font_family(theme::ui_font()).text_size(theme::ui_size())
             // Return takes the suggestion (its prominent button), before the result editor would insert a newline.
             .capture_action(cx.listener(|v, _: &input::Enter, w, cx| {
                 if v.proposal.is_some() { cx.stop_propagation(); v.accept_proposal(w, cx) }
@@ -914,7 +909,7 @@ impl Render for MergeEditor {
             .child(self.header(&labels, cx))
             .child(body)
             .when(self.confirm_reset, |d| d.child(self.reset_dialog(cx)))
-            .when_some(busy, |d, b| d.child(div().absolute().bottom_3().right_4().px_3().py_1().rounded(theme::RADIUS_PILL)
+            .when_some(busy, |d, b| d.child(div().absolute().bottom_3().right_4().px_3().py_1().rounded(theme::radius_pill())
                 .bg(theme::raised()).border_1().border_color(theme::border()).text_size(px(12.)).text_color(theme::text_muted()).child(format!("{b}…"))))
     }
 }

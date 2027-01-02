@@ -9,6 +9,7 @@
 //! submodule pane and the Overview by status version, the Full tree by status version and change count) and runs
 //! once per key; a load is a dropped `Task` when its key moves or the view stops showing it; nothing polls.
 mod banners;
+mod clean;
 mod commit;
 mod full;
 mod inspector;
@@ -60,6 +61,8 @@ pub struct ChangesView {
     list_scroll: UniformListScrollHandle,
     shown_id: Option<String>,   // the file the view last showed: a new one leaves the Overview
     confirm: Option<Confirm>,
+    counts: list::Counts,
+    clean: clean::Clean,
     // Commit box
     summary: Entity<InputState>,
     description: Entity<TextareaState>,
@@ -107,7 +110,7 @@ impl ChangesView {
         ];
         let mut v = Self {
             app, model: None, focus: cx.focus_handle(), confirm_focus: cx.focus_handle(), collapsed: HashSet::new(), anchor: None,
-            list_scroll: UniformListScrollHandle::new(), shown_id: None, confirm: None,
+            list_scroll: UniformListScrollHandle::new(), shown_id: None, confirm: None, counts: Default::default(), clean: Default::default(),
             summary, description, stash_msg, stash_open: false, stash_untracked: true, ai_paths: loupe_forge::ai::installed(),
             generating: None, diff: None, pane: Default::default(), panel: inspector::Panel::load(),
             list_width: pref_f32("changesListWidth", 300.).clamp(220., 380.), drag: None,
@@ -169,6 +172,8 @@ impl ChangesView {
         }
         if empty || !self.overview { self.overview = false; self.ov = None }
         let full_mode = self.app.read(cx).full_mode;
+        if !full_mode { self.update_counts(&m, cx) }
+        self.update_clean(&m, cx);
         self.update_browser(&m, sel_changed, cx);
         self.update_diff(&m, cx);
         self.update_pane(&m, cx);
@@ -179,7 +184,7 @@ impl ChangesView {
     }
 
     fn set_controls(&mut self, empty: bool, has_file: bool, cx: &mut Context<Self>) {
-        let c = if empty { DiffControls::default() } else {
+        let c = if empty { DiffControls { full: self.app.read(cx).full_mode, view: None } } else {
             let me = cx.entity().downgrade();
             let set: Rc<dyn Fn(ViewMode, &mut Window, &mut gpui_kit::App)> = Rc::new(move |mode, _, cx| {
                 me.update(cx, |v, cx| { v.overview = mode == ViewMode::Overview; v.update(cx) }).ok();
@@ -305,11 +310,17 @@ impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(m) = self.selected() else { return div().size_full().into_any_element() };
         let full_mode = self.app.read(cx).full_mode;
-        let stash_count = m.read(cx).state.stash_count;
+        if self.is_clean(cx) {
+            return div().id("changes").flex().flex_col().size_full().children(self.render_banners(&m, cx))
+                .child(div().flex_1().min_h_0().child(self.render_clean(&m, cx))).into_any_element();
+        }
+        let (stash_count, files) = { let s = &m.read(cx).state; (s.stash_count, s.change_count()) };
+        let me = cx.entity();
         let left = div().flex().flex_col().w(px(self.list_width)).flex_none().h_full().min_h_0()
+            .when(files > 0, |d| d.child(ui::tabs_row("changes-view", &[("Files", Some(files)), ("Overview", None)], self.overview as usize,
+                move |i, _, cx| me.update(cx, |v, cx| { v.overview = i == 1; v.update(cx) })).px_3().border_b_1().border_color(theme::border())))
             .child(if full_mode { self.render_tree(cx) } else { self.render_list(&m, window, cx) })
             .when(stash_count > 0, |d| d.child(self.stashes_link(stash_count, cx)))
-            .child(ui::divider())
             .child(self.render_commit_box(&m, window, cx));
         let browser = self.browser();
         let peek = browser.as_ref().is_some_and(|b| b.read(cx).peeking());

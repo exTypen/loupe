@@ -278,8 +278,7 @@ impl Settings {
         div().flex().flex_col().gap_4()
             .child(ui::card()
                 .child(row("Appearance", ui::segmented("appearance", &["System", "Light", "Dark"], sel,
-                    move |i, _, cx| me.update(cx, |s, cx| { s.state.appearance = modes[i].into(); s.state.save(); cx.notify() }))))
-                .child(foot("Saved for every Loupe. This build draws only its dark look, whatever you pick.")))
+                    move |i, _, cx| me.update(cx, |s, cx| { s.state.appearance = modes[i].into(); s.state.save(); ui::apply_appearance(cx); cx.notify() })))))
             .child(commit)
             .child(ui::card()
                 .child(ui::card_header(div().font_weight(FontWeight::SEMIBOLD).child("Updates"), ""))
@@ -290,7 +289,7 @@ impl Settings {
                         return card.child(foot("This build has no updater (it isn't a bundled Loupe.app). Install new versions by hand."));
                     }
                     let checks = updates::automatically_checks();
-                    card.child(row("", ui::pill("check-updates", "Check for Updates…").on_click(|_, _, _| updates::check_for_updates())))
+                    card.child(row("", ui::button("check-updates", "Check for Updates…").on_click(|_, _, _| updates::check_for_updates())))
                         .child(row("", gpui_kit::component::checkbox::Checkbox::new("auto-check").label("Automatically check for updates").checked(checks)
                             .on_click(cx.listener(|_, on: &bool, _, cx| { updates::set_automatically_checks(*on); cx.notify() }))))
                         .when(checks, |d| d.child(row("", gpui_kit::component::checkbox::Checkbox::new("auto-install").label("Automatically download and install updates")
@@ -358,8 +357,8 @@ impl Settings {
                             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Delete space “{}”?", sp.name)))
                             .child(div().text_color(theme::text_muted()).child("Its repositories move to the neighbouring space. Its accounts are signed out and their tokens removed from the Keychain."))
                             .child(div().flex().gap_2().justify_end()
-                                .child(ui::pill("del-cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| { s.deleting = None; cx.notify() })))
-                                .child(ui::pill_primary("del-ok", "Delete", theme::red()).on_click(cx.listener(move |s, _, w, cx| {
+                                .child(ui::button_quiet("del-cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| { s.deleting = None; cx.notify() })))
+                                .child(ui::button_danger("del-ok", "Delete").on_click(cx.listener(move |s, _, w, cx| {
                                     let id = id.clone();
                                     let cur = s.workspace.update(cx, |ws, cx| { ws.delete_space(&id, cx); ws.current_space.clone() });
                                     s.deleting = None; s.selected_space = Some(cur); s.load_space_name(w, cx);
@@ -369,10 +368,10 @@ impl Settings {
                             .when(sp.id != current, |d| {
                                 let id = sp.id.clone();
                                 let w = self.workspace.clone();
-                                d.child(row("", ui::pill("switch-space", "Switch to This Space").on_click(move |_, _, cx| w.update(cx, |w, cx| w.switch_space_to(&id, cx)))))
+                                d.child(row("", ui::button("switch-space", "Switch to This Space").on_click(move |_, _, cx| w.update(cx, |w, cx| w.switch_space_to(&id, cx)))))
                             }))
                         .child(ui::card()
-                            .child(ui::card_header(div().font_weight(FontWeight::SEMIBOLD).child("Accounts"), ui::pill("add-account", "Add Account…").h(px(24.))
+                            .child(ui::card_header(div().font_weight(FontWeight::SEMIBOLD).child("Accounts"), ui::button("add-account", "Add Account…").h(px(24.))
                                 .on_click(cx.listener({ let id = sp.id.clone(); move |s, _, w, cx| { s.adding = Some(account::AddAccount::new(id.clone(), w, cx)); cx.notify() } }))))
                             .when(space_accounts.is_empty(), |d| d.child(div().p_3().text_color(theme::text_muted()).child("No accounts. Pull requests, checks and HTTPS push and fetch need one for the repo's server.")))
                             .children(space_accounts.into_iter().enumerate().map(|(i, a)| {
@@ -383,9 +382,9 @@ impl Settings {
                                     .child(div().flex().flex_col().flex_1().min_w_0()
                                         .child(div().font_weight(FontWeight::MEDIUM).child(a.username.clone()))
                                         .child(div().truncate().text_size(px(11.)).text_color(theme::text_muted()).child(a.base_url.clone())))
-                                    .when(missing, |d| d.child(div().flex().items_center().gap_1().text_size(px(11.)).text_color(theme::accent())
-                                        .child(ui::icon("triangle-alert").size(px(12.)).text_color(theme::accent())).child("No token")))
-                                    .child(ui::pill(("remove-account", i), "Remove").text_color(theme::red())
+                                    .when(missing, |d| d.child(div().flex().items_center().gap_1().text_size(px(11.)).text_color(theme::orange())
+                                        .child(ui::icon("triangle-alert").size(px(12.)).text_color(theme::orange())).child("No token")))
+                                    .child(ui::button_quiet(("remove-account", i), "Remove").text_color(theme::red())
                                         .on_click(move |_, _, cx| w.update(cx, |w, cx| w.remove_account(&aid, cx))))
                             }))
                             .child(foot("Used for every repository in this space. Adding an account for a server that already has one replaces it.")))
@@ -411,7 +410,7 @@ impl Settings {
                                         .child(div().truncate().text_size(px(11.)).text_color(theme::text_faint()).child(tilde(repo))))
                                     .children(move_menu)
                                     .child(div().id(("remove-tip", i)).tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Remove from Loupe. Nothing on disk changes.").build(w, cx))
-                                        .child(ui::pill(("remove", i), "Remove").on_click(move |_, _, cx| w.update(cx, |w, cx| w.remove_repo(&r, cx)))))
+                                        .child(ui::button_quiet(("remove", i), "Remove").on_click(move |_, _, cx| w.update(cx, |w, cx| w.remove_repo(&r, cx)))))
                             }))))
                         .into_any_element()
                 }
@@ -460,7 +459,7 @@ impl Settings {
                 let custom = sc.is_custom(a);
                 card = card.child(row(a.title(), div().flex().items_center().gap_1p5()
                     .child(div().id(SharedString::from(format!("rec-{}", a.id()))).min_w(px(110.)).h(px(26.)).px_2().flex().items_center().justify_center()
-                        .rounded(px(6.)).border_1().cursor_pointer().font_family(theme::CODE_FONT).text_size(px(12.))
+                        .rounded(px(6.)).border_1().cursor_pointer().font_family(theme::code_font()).text_size(px(12.))
                         .map(|d| if recording { d.border_color(theme::blue()).text_color(theme::blue()) }
                                  else { d.border_color(theme::border_strong()).text_color(if s.is_some() { theme::text() } else { theme::text_faint() }) })
                         .hover(|d| d.bg(theme::hover()))
@@ -478,9 +477,9 @@ impl Settings {
             out = out.child(card);
         }
         out.child(div().flex().items_center().gap_2()
-                .children(self.note.clone().map(|n| div().flex_1().text_size(px(12.)).text_color(theme::accent()).child(n)))
+                .children(self.note.clone().map(|n| div().flex_1().text_size(px(12.)).text_color(theme::orange()).child(n)))
                 .child(div().flex_1())
-                .child(ui::pill("restore-all", "Restore Defaults").on_click(cx.listener(|s, _, _, cx| { cx.global_mut::<Shortcuts>().reset(); s.note = None; keys::install(cx); cx.notify() }))))
+                .child(ui::button("restore-all", "Restore Defaults").on_click(cx.listener(|s, _, _, cx| { cx.global_mut::<Shortcuts>().reset(); s.note = None; keys::install(cx); cx.notify() }))))
             .child(div().text_size(px(12.)).text_color(theme::text_faint()).child("Click a shortcut, then press the new keys. Esc cancels, ⌫ removes the shortcut."))
     }
 }
@@ -549,7 +548,7 @@ impl Render for Settings {
         };
         let sheet = self.adding.is_some().then(|| self.add_account_sheet(cx));
         div().track_focus(&self.focus).relative().flex().flex_col().size_full().bg(theme::sidebar()).text_color(theme::text())
-            .font_family(theme::UI_FONT).text_size(theme::UI_SIZE)
+            .font_family(theme::ui_font()).text_size(theme::ui_size())
             .capture_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| s.record_key(e, cx)))
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| if e.keystroke.key == "escape" && s.adding.is_some() { s.adding = None; cx.notify() }))
             .on_action(|_: &keys::CloseWindow, w, _| w.remove_window())

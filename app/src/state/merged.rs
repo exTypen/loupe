@@ -1,4 +1,4 @@
-//! Which worktrees' branches a merged pull request took (`loupe_forge::merged`), for the sidebar's "Merged → branch".
+//! Each worktree's pull request (`loupe_forge::merged`), for the sidebar's icon and "Merged → branch".
 //!
 //! Nothing polls. A worktree is asked about once per branch and HEAD, in the shown space only; a yes is final until
 //! one of them moves. A no is asked again on a fetch, pull, push or ⌘R (the merge button fetches too), and when the
@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use gpui_kit::{Context, Task};
-use loupe_forge::merged::{self, MergedPull};
+use loupe_forge::merged::{self, BranchPull, Found, MergedPull};
 
 use super::AppModel;
 
@@ -22,7 +22,7 @@ struct Key { branch: String, head: String, repo: String }
 
 struct Entry {
     key: Key,
-    pull: Option<MergedPull>,
+    found: Found,
     /// None while queued or running.
     asked: Option<Instant>,
 }
@@ -35,7 +35,8 @@ pub struct MergedPulls {
 }
 
 impl MergedPulls {
-    pub fn get(&self, path: &str) -> Option<&MergedPull> { self.entries.get(path)?.pull.as_ref() }
+    pub fn get(&self, path: &str) -> Option<&MergedPull> { self.entries.get(path)?.found.merged.as_ref() }
+    fn current(&self, path: &str) -> Option<&BranchPull> { self.entries.get(path)?.found.current.as_ref() }
 
     pub(super) fn remove(&mut self, path: &str) { self.entries.remove(path); }
 
@@ -43,10 +44,10 @@ impl MergedPulls {
     fn want(&mut self, path: &str, key: Option<Key>, older: Option<Duration>) {
         let Some(key) = key else { return self.remove(path) };
         if let Some(e) = self.entries.get(path).filter(|e| e.key == key) {
-            let again = e.pull.is_none() && e.asked.is_some_and(|t| older.is_some_and(|o| t.elapsed() >= o));
+            let again = e.found.merged.is_none() && e.asked.is_some_and(|t| older.is_some_and(|o| t.elapsed() >= o));
             if !again { return }
         }
-        self.entries.insert(path.into(), Entry { key: key.clone(), pull: None, asked: None });
+        self.entries.insert(path.into(), Entry { key: key.clone(), found: Found::default(), asked: None });
         self.queue.push_back((path.into(), key));
     }
 
@@ -62,11 +63,11 @@ impl MergedPulls {
     }
 
     /// True when the answer is for what the worktree still has checked out.
-    fn answer(&mut self, path: &str, key: &Key, pull: Option<MergedPull>) -> bool {
+    fn answer(&mut self, path: &str, key: &Key, found: Found) -> bool {
         self.running -= 1;
         let Some(e) = self.entries.get_mut(path).filter(|e| e.key == *key) else { return false };
         e.asked = Some(Instant::now());
-        e.pull = pull;
+        e.found = found;
         true
     }
 }
@@ -74,6 +75,8 @@ impl MergedPulls {
 impl AppModel {
     /// Whether a pull request already took `path`'s work to the default branch.
     pub fn is_pull_merged(&self, path: &str) -> bool { self.merged_pulls.get(path).is_some_and(|p| p.is_default) }
+    /// The open, draft or closed pull request of `path`'s branch.
+    pub fn pull_of(&self, path: &str) -> Option<BranchPull> { self.merged_pulls.current(path).cloned() }
     /// The merged pull request that took `path`'s work, whatever its target.
     pub fn merged_pull(&self, path: &str) -> Option<&MergedPull> { self.merged_pulls.get(path) }
 
@@ -89,7 +92,7 @@ impl AppModel {
     pub(crate) fn check_merged_pull(&mut self, path: &str, older: Option<Duration>, cx: &mut Context<Self>) {
         if !self.is_shown(path) { return }
         let key = self.merged_key(path, cx);
-        let had = self.merged_pulls.get(path).is_some();
+        let had = self.merged_pulls.get(path).is_some() || self.merged_pulls.current(path).is_some();
         self.merged_pulls.want(path, key, older);
         if had { self.show_merged_pull(path, cx) }
         self.ask_merged_pulls(cx);
@@ -126,9 +129,9 @@ impl AppModel {
             let found = match ask {
                 Some((client, remote, name)) => {
                     let (p, k) = (path.clone(), key.clone());
-                    cx.background_executor().spawn(async move { merged::find(&client, &remote, &p, &name, &k.branch, &k.head).ok().flatten() }).await
+                    cx.background_executor().spawn(async move { merged::find(&client, &remote, &p, &name, &k.branch, &k.head).unwrap_or_default() }).await
                 }
-                None => None, // the account or the worktree went away
+                None => Found::default(), // the account or the worktree went away
             };
             this.update(cx, |a, cx| {
                 if a.merged_pulls.answer(&path, &key, found) { a.show_merged_pull(&path, cx) }
@@ -139,9 +142,9 @@ impl AppModel {
 
     /// Puts the answer in the row, and redraws the worktree's "Create Pull Request" offer, which depends on it.
     fn show_merged_pull(&mut self, path: &str, cx: &mut Context<Self>) {
-        let pull = self.merged_pulls.get(path).cloned();
-        let Some(s) = self.status.get_mut(path).filter(|s| s.merged_pull != pull) else { return };
-        s.merged_pull = pull;
+        let (merged, pull) = (self.merged_pulls.get(path).cloned(), self.merged_pulls.current(path).cloned());
+        let Some(s) = self.status.get_mut(path).filter(|s| s.merged_pull != merged || s.pull != pull) else { return };
+        (s.merged_pull, s.pull) = (merged, pull);
         cx.notify();
         if let Some(m) = self.models.get(path).cloned() { cx.defer(move |cx| m.update(cx, |_, cx| cx.notify())) }
     }
@@ -152,7 +155,7 @@ mod tests {
     use super::*;
 
     fn key(head: &str) -> Key { Key { branch: "feat".into(), head: head.into(), repo: "h/o/n".into() } }
-    fn pull() -> Option<MergedPull> { Some(MergedPull { number: 3, base: "dev".into(), is_default: false }) }
+    fn pull() -> Found { Found { merged: Some(MergedPull { number: 3, base: "dev".into(), is_default: false }), current: None } }
 
     #[test]
     fn asks_once_per_head_and_keeps_a_yes() {
@@ -163,7 +166,7 @@ mod tests {
         assert!(m.next().is_none());
         m.want("/w", Some(key("a")), Some(Duration::ZERO)); // running
         assert!(m.next().is_none());
-        assert!(m.answer(&p, &k, None));
+        assert!(m.answer(&p, &k, Found::default()));
         m.want("/w", Some(key("a")), None);
         m.want("/w", Some(key("a")), Some(STALE));
         assert!(m.next().is_none(), "a fresh no");
@@ -171,7 +174,7 @@ mod tests {
         let (p, k) = m.next().expect("⌘R asks again");
         assert!(m.answer(&p, &k, pull()));
         m.want("/w", Some(key("a")), Some(Duration::ZERO));
-        assert!(m.next().is_none() && m.get("/w") == pull().as_ref(), "a yes is final");
+        assert!(m.next().is_none() && m.get("/w") == pull().merged.as_ref(), "a yes is final");
         m.want("/w", Some(key("b")), None);
         assert!(m.get("/w").is_none(), "a new commit");
         assert_eq!(m.next().unwrap().1, key("b"));
@@ -196,7 +199,7 @@ mod tests {
         for i in 0..10 { m.want(&format!("/{i}"), Some(key("a")), None) }
         let first: Vec<_> = std::iter::from_fn(|| m.next()).collect();
         assert_eq!(first.len(), PARALLEL);
-        assert!(m.answer(&first[0].0, &first[0].1, None));
+        assert!(m.answer(&first[0].0, &first[0].1, Found::default()));
         assert!(m.next().is_some() && m.next().is_none());
     }
 }

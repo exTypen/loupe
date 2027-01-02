@@ -31,10 +31,10 @@ fn main() {
     // AllAssets: the whole Lucide set, so views can use any icon by name (ui::icon).
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
         gpui_kit::init(cx);
-        ui::install_theme(cx);
+        loupe_app::theme::install(cx);
         // Before anything reads settings: a LOUPE_STRESS run picks its own settings domain here.
         let app = state::init(cx);
-        state::adapt::apply_code_theme();
+        ui::apply_appearance(cx);
         shell::keys::install(cx);
         // Sparkle's scheduled checks start with the app; the menu item asks right away.
         loupe_app::updates::start();

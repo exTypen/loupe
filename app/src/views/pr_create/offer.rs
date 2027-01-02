@@ -13,8 +13,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::{
-    App, AnyElement, Entity, FontWeight, Global, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, div, px,
+    App, AnyElement, Entity, Global, IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Task,
 };
 use loupe_forge::{Cancel, settings};
 
@@ -139,34 +138,33 @@ pub(super) fn undismiss(path: &str, branch: &str) {
 /// The Swift banner never appeared: its `.task` hung off an empty `Group`, which SwiftUI never shows, so the check
 /// never ran (no request reached the forge). This one runs.
 pub fn banner(model: &Entity<WorktreeModel>, cx: &mut App) -> Option<AnyElement> {
+    let o = shown_offer(model, cx)?;
     let m = model.read(cx);
     let path = m.path_str();
-    if m.app.upgrade()?.read(cx).merged_pull(&path).is_some() { return None } // it went where it was meant to
-    let o = offer(model, cx)?;
-    let m = model.read(cx);
     let key = format!("{path}\t{}", o.branch);
-    if dismissed(&key) { return None }
     let app = m.app.upgrade()?;
     let n = o.ahead;
     let text = format!("{} on {} that {} on {}", if n == 1 { "1 commit".into() } else { format!("{n} commits") }, o.branch,
                        if n == 1 { "isn't" } else { "aren't" }, o.target);
-    let tip: SharedString = format!("{} → {}", o.branch, o.target).into();
     let weak = model.downgrade();
-    Some(div().flex().flex_col().flex_none()
-        .child(div().flex().items_center().gap(px(10.)).px_3().py_2().bg(theme::blue().opacity(0.08)).text_size(px(12.5))
-            .child(ui::icon("git-pull-request-arrow").text_color(theme::blue()))
-            .child(div().id("pr-banner-text").flex_1().min_w_0().truncate().text_color(theme::text()).child(text)
-                .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)))
-            .child(ui::pill_primary("pr-banner-create", "Create Pull Request…", theme::blue()).h(px(24.)).font_weight(FontWeight::MEDIUM)
-                .on_click(move |_, _, cx| app.update(cx, |a, cx| a.emit(AppEvent::CreatePull { worktree: path.clone() }, cx))))
-            .child(ui::icon_button("pr-banner-dismiss", "x").size(px(22.))
-                .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Don't offer a pull request for this branch again").build(w, cx))
-                .on_click(move |_, _, cx| {
-                    set_dismissed(&key, true);
-                    if let Some(m) = weak.upgrade() { m.update(cx, |_, cx| cx.notify()) }
-                })))
-        .child(ui::divider())
+    Some(ui::banner("git-pull-request-create", theme::text_muted(), text, "")
+        .child(ui::button_quiet("pr-banner-dismiss", "Dismiss")
+            .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Don't offer a pull request for this branch again").build(w, cx))
+            .on_click(move |_, _, cx| {
+                set_dismissed(&key, true);
+                if let Some(m) = weak.upgrade() { m.update(cx, |_, cx| cx.notify()) }
+            }))
+        .child(ui::button("pr-banner-create", "Create pull request…")
+            .on_click(move |_, _, cx| app.update(cx, |a, cx| a.emit(AppEvent::CreatePull { worktree: path.clone() }, cx))))
         .into_any_element())
+}
+
+/// The offer Changes makes by itself: not for work a pull request already took somewhere, and not once dismissed.
+pub fn shown_offer(model: &Entity<WorktreeModel>, cx: &mut App) -> Option<Offer> {
+    let m = model.read(cx);
+    let path = m.path_str();
+    if m.app.upgrade()?.read(cx).merged_pull(&path).is_some() { return None }
+    offer(model, cx).filter(|o| !dismissed(&format!("{path}\t{}", o.branch)))
 }
 
 #[cfg(test)]

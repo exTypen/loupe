@@ -501,11 +501,11 @@ impl CodeBrowser {
             .when_some(change, |d, c| {
                 let (m1, c1) = (m.clone(), c.clone());
                 if c.staged {
-                    d.child(ui::pill("bf-unstage", "Unstage File").on_click(move |_, _, cx| m1.update(cx, |m, cx| m.unstage(vec![c1.clone()], cx).detach())))
+                    d.child(ui::button("bf-unstage", "Unstage File").on_click(move |_, _, cx| m1.update(cx, |m, cx| m.unstage(vec![c1.clone()], cx).detach())))
                 } else {
                     let (m2, c2) = (m.clone(), c.clone());
-                    d.child(ui::pill("bf-discard", "Discard…").on_click(move |_, _, cx| m2.update(cx, |m, cx| m.discard(vec![c2.clone()], cx).detach())))
-                        .child(ui::pill_primary("bf-stage", "Stage File", theme::blue()).on_click(move |_, _, cx| m1.update(cx, |m, cx| m.stage(vec![c1.clone()], cx).detach())))
+                    d.child(ui::button_quiet("bf-discard", "Discard…").on_click(move |_, _, cx| m2.update(cx, |m, cx| m.discard(vec![c2.clone()], cx).detach())))
+                        .child(ui::button_primary("bf-stage", "Stage File").on_click(move |_, _, cx| m1.update(cx, |m, cx| m.stage(vec![c1.clone()], cx).detach())))
                 }
             })
             .into_any_element()
@@ -541,7 +541,7 @@ impl CodeBrowser {
                 let r = rows[i].clone();
                 let me = me.clone();
                 let row = div().id(i).w_full().flex().items_center().gap(px(6.)).h(px(24.)).pr_2().pl(px(6. + 10. * r.depth as f32))
-                    .rounded(theme::RADIUS_ROW).text_size(px(12.5)).cursor_pointer();
+                    .rounded(theme::radius_row()).text_size(px(12.5)).cursor_pointer();
                 if let Some(dir) = r.dir_path.clone() {
                     let open = rows.get(i + 1).is_some_and(|n| n.depth > r.depth);
                     let (d1, d2, me2) = (dir.clone(), dir.clone(), me.clone());
@@ -593,8 +593,8 @@ pub fn status_icon(k: Kind) -> AnyElement {
         Kind::Added | Kind::Untracked => ("square-plus", theme::green()),
         Kind::Deleted => ("square-minus", theme::red()),
         Kind::Renamed | Kind::Copied => ("square-arrow-right", theme::blue()),
-        Kind::Conflicted => ("triangle-alert", theme::accent()),
-        _ => ("square-dot", theme::accent()),
+        Kind::Conflicted => ("triangle-alert", theme::orange()),
+        _ => ("square-dot", theme::orange()),
     };
     ui::icon(name).size(px(13.)).text_color(color).into_any_element()
 }

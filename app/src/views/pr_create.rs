@@ -6,7 +6,7 @@
 //! The pure parts (defaults, template, AI prompt, push-then-create) live in `loupe_forge::pull_create`.
 mod offer;
 
-pub use offer::{Offer, banner, can_create, invalidate, offer, show_menu_item};
+pub use offer::{Offer, banner, can_create, invalidate, offer, show_menu_item, shown_offer};
 
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement as _, IntoElement,
@@ -298,7 +298,7 @@ fn row(label: &str, content: impl IntoElement) -> gpui_kit::Div {
 }
 
 fn field() -> gpui_kit::Div {
-    div().flex_1().min_w_0().px_2().py_1().rounded(theme::RADIUS_ROW).bg(theme::raised()).border_1().border_color(theme::border())
+    div().flex_1().min_w_0().px_2().py_1().rounded(theme::radius_row()).bg(theme::raised()).border_1().border_color(theme::border())
 }
 
 impl Render for PullCreateSheet {
@@ -324,7 +324,7 @@ impl Render for PullCreateSheet {
 
         let form = div().flex().flex_col().gap_2().p_4()
             .child(row("Branch", div().flex().items_center().gap_2().min_w_0()
-                .child(div().id("pc-branch").min_w_0().truncate().font_family(theme::CODE_FONT).text_size(theme::CODE_SIZE).text_color(theme::text())
+                .child(div().id("pc-branch").min_w_0().truncate().font_family(theme::code_font()).text_size(theme::code_size()).text_color(theme::text())
                     .child(branch.clone()).tooltip(move |w, cx| Tooltip::new(branch.clone()).build(w, cx)))
                 .when(pc.needs_push, |d| d.child(div().flex_none().text_size(px(11.)).text_color(theme::text_muted()).child("pushed first")))))
             .child(row("Into", match &self.bases {
@@ -334,7 +334,7 @@ impl Render for PullCreateSheet {
             .child(row("Title", div().flex().flex_1().items_center().gap_2()
                 .child(field().child(Input::new(&self.title).appearance(false).small()))
                 .children(ai)))
-            .child(div().h(px(160.)).px_2().py_1().rounded(theme::RADIUS_ROW).bg(theme::raised()).border_1().border_color(theme::border())
+            .child(div().h(px(160.)).px_2().py_1().rounded(theme::radius_row()).bg(theme::raised()).border_1().border_color(theme::border())
                 .text_color(theme::text()).child(Textarea::new(&self.body).appearance(false).h_full()))
             .child(div().pt_1().child(Checkbox::new("pc-draft").label("Draft").checked(pc.draft)
                 .tooltip(if github { "Open it as a draft pull request" } else { "Open it as a draft: the title starts with “WIP: ”" })
@@ -344,30 +344,30 @@ impl Render for PullCreateSheet {
             .child(ui::section_header(commits_title, None).px_0())
             .when(pc.commits.is_empty() && !self.loading, |d| d.child(div().text_color(theme::text_muted()).child(
                 format!("No commits on {} that aren't on {}.", pc.branch, pc.base))))
-            .when(self.unfetched, |d| d.child(div().flex().items_center().gap_2().text_size(px(12.)).text_color(theme::accent())
+            .when(self.unfetched, |d| d.child(div().flex().items_center().gap_2().text_size(px(12.)).text_color(theme::orange())
                 .child(format!("{}/{} hasn't been fetched.", self.remote_name, pc.base))
                 .child(ui::link_button("pc-fetch", "Fetch").on_click(cx.listener(|v, _, w, cx| v.fetch(w, cx))))))
             .children(pc.commits.iter().enumerate().map(|(i, c)| {
                 let tip: SharedString = if c.body.is_empty() { c.subject.clone() } else { format!("{}\n\n{}", c.subject, c.body) }.into();
                 div().id(("pc-commit", i)).flex().items_center().gap_2().h(px(22.))
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                    .child(div().flex_none().font_family(theme::CODE_FONT).text_size(px(11.)).text_color(theme::text_muted()).child(c.sha.chars().take(7).collect::<String>()))
+                    .child(div().flex_none().font_family(theme::code_font()).text_size(px(11.)).text_color(theme::text_muted()).child(c.sha.chars().take(7).collect::<String>()))
                     .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(c.subject.clone()))
             }))
             .when(pc.total > pc.commits.len(), |d| d.child(div().text_color(theme::text_muted()).child(format!("and {} more", pc.total - pc.commits.len()))));
 
         let problems = (self.error.is_some() || pc.existing.is_some()).then(|| div().flex().flex_col().gap_2().mx_4().mb_3().p_3()
-            .rounded(theme::RADIUS_ROW).border_1().border_color(theme::border()).bg(theme::card_header())
+            .rounded(theme::radius_row()).border_1().border_color(theme::border()).bg(theme::card_header())
             .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(theme::red()).child(e)))
             .when_some(pc.existing.clone(), |d, pr| d.child(div().flex().items_center().gap_2()
                 .child(div().flex_1().min_w_0().truncate().text_color(theme::text()).child(format!("#{} {}", pr.number, pr.title)))
-                .child(ui::pill("pc-open-existing", "Open Pull Request").on_click(cx.listener(move |v, _, _, cx| v.show(&pr, cx)))))));
+                .child(ui::button("pc-open-existing", "Open Pull Request").on_click(cx.listener(move |v, _, _, cx| v.show(&pr, cx)))))));
 
         let footer = div().flex().items_center().gap_2().px_4().h(px(48.)).flex_none().border_t_1().border_color(theme::border())
             .child(div().flex_1())
-            .child(ui::pill("pc-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| v.close(cx))))
+            .child(ui::button_quiet("pc-cancel", "Cancel").on_click(cx.listener(|v, _, _, cx| v.close(cx))))
             .when(busy, |d| d.child(Spinner::new().small()))
-            .child(ui::pill_primary("pc-create", self.pc.create_label(), theme::blue())
+            .child(ui::button_primary("pc-create", self.pc.create_label())
                 .when(!can, |b| b.opacity(0.45).cursor_default())
                 .on_click(cx.listener(|v, _, _, cx| v.create(cx))));
 
@@ -384,7 +384,7 @@ impl Render for PullCreateSheet {
                 let menu_open = v.bases.as_ref().is_some_and(|b| { let f = b.focus_handle(cx); f.contains_focused(w, cx) && !f.is_focused(w) });
                 if !menu_open { v.close(cx); cx.stop_propagation() }
             }))
-            .child(ui::card().w(px(560.)).min_h(px(520.)).max_h(max_h).bg(theme::sidebar()).text_size(theme::UI_SIZE)
+            .child(ui::card().w(px(560.)).min_h(px(520.)).max_h(max_h).bg(theme::sidebar()).text_size(theme::ui_size())
                 .child(ui::card_header(div().font_weight(FontWeight::SEMIBOLD).child("New Pull Request"), div()))
                 .child(if self.loading {
                     div().flex_1().flex().items_center().justify_center().child(Spinner::new()).into_any_element()

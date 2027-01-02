@@ -5,9 +5,9 @@ use std::collections::HashMap;
 pub use crate::state::Status;
 pub use loupe_core::git::Worktree;
 
-/// "main", or "detached @ 1a2b3c4".
+/// "main", or "detached, 1a2b3c4".
 pub fn branch_label(w: &Worktree) -> String {
-    w.branch.clone().unwrap_or_else(|| format!("detached @ {}", &w.head[..w.head.len().min(7)]))
+    w.branch.clone().unwrap_or_else(|| format!("detached, {}", &w.head[..w.head.len().min(7)]))
 }
 
 pub fn last_component(path: &str) -> &str { path.trim_end_matches('/').rsplit('/').next().unwrap_or(path) }
@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(row_title(&wt("/r/web-", "x"), "/r/web"), "web-");
         assert_eq!(row_title(&wt("/r/other", "x"), "/r/web"), "other");
         let detached = Worktree { branch: None, head: "1234567890".into(), ..wt("/r/a", "") };
-        assert_eq!(branch_label(&detached), "detached @ 1234567");
+        assert_eq!(branch_label(&detached), "detached, 1234567");
     }
 
     // QuickSwitcherTests.swift

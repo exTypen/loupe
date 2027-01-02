@@ -13,7 +13,7 @@ pub mod avatar;
 mod conversation;
 mod detail;
 mod ext;
-mod markdown;
+pub(crate) mod markdown;
 mod overview;
 pub mod time;
 
@@ -357,7 +357,7 @@ impl PullsView {
         let (r1, r2) = (refs.clone(), refs);
         let p = pr.clone();
         div().id(SharedString::from(format!("pr-{}", pr.number))).w_full().flex().items_start().gap_2p5().h(px(52.)).px_2p5().py_1p5()
-            .rounded(theme::RADIUS_ROW).cursor_pointer().hover(|s| s.bg(theme::hover()))
+            .rounded(theme::radius_row()).cursor_pointer().hover(|s| s.bg(theme::hover()))
             .on_click(cx.listener(move |v, _, w, cx| v.open(p.clone(), w, cx)))
             .child(div().pt_0p5().child(avatar::avatar(&pr.user, 28., me, cx)))
             .child(div().flex().flex_col().gap_0p5().flex_1().min_w_0()
@@ -368,12 +368,12 @@ impl PullsView {
                     .child(div().flex_none().child(format!("#{}", pr.number)))
                     .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(pr.user.login.clone()))
                     .when(pr.draft == Some(true), |d| d.child(ui::badge("Draft")))
-                    .child(div().id("head").min_w_0().truncate().font_family(theme::CODE_FONT).text_size(px(11.))
-                        .text_color(if local { theme::accent() } else { theme::text_muted() }).child(pr.head.ref_.clone())
+                    .child(div().id("head").min_w_0().truncate().font_family(theme::code_font()).text_size(px(11.))
+                        .text_color(if local { theme::orange() } else { theme::text_muted() }).child(pr.head.ref_.clone())
                         .tooltip(move |w, cx| Tooltip::new(r1.clone()).build(w, cx)))
-                    .when(local, |d| d.child(div().id("local").child(ui::icon("git-branch").size(px(12.)).text_color(theme::accent()))
+                    .when(local, |d| d.child(div().id("local").child(ui::icon("git-branch").size(px(12.)).text_color(theme::orange()))
                         .tooltip(|w, cx| Tooltip::new("Checked out in a local worktree").build(w, cx))))
-                    .child(div().id("base").flex_none().max_w(px(160.)).truncate().font_family(theme::CODE_FONT).text_size(px(11.)).text_color(theme::text_faint())
+                    .child(div().id("base").flex_none().max_w(px(160.)).truncate().font_family(theme::code_font()).text_size(px(11.)).text_color(theme::text_faint())
                         .child(format!("→ {}", pr.base.ref_)).tooltip(move |w, cx| Tooltip::new(r2.clone()).build(w, cx)))
                     .child(div().flex_1())
                     .when_some(pr.comments.filter(|&c| c > 0), |d, c| d.child(div().flex().flex_none().items_center().gap_0p5()
@@ -427,7 +427,7 @@ impl PullsView {
         let stale_error = list.error.clone().filter(|_| !list.pulls.is_empty());
         let header = div().flex().items_center().gap_2().px_2p5().py_2().flex_none().border_b_1().border_color(theme::border())
             .child(ui::segmented("pr-state", &["Open", "Closed", "All"], state_ix, move |i, _, cx| this.update(cx, |v, cx| v.set_state(["open", "closed", "all"][i], cx))))
-            .child(ui::pill("pr-mine", "Opened by me").when(mine, |d| d.bg(theme::selected()).border_color(theme::blue()))
+            .child(ui::button("pr-mine", "Opened by me").when(mine, |d| d.bg(theme::selected()).border_color(theme::blue()))
                 .when(c.me.is_none(), |d| d.opacity(0.4))
                 .when(c.me.is_some(), |d| d.on_click(cx.listener(move |v, _, _, cx| v.set_mine(!mine, cx))))
                 .tooltip(move |w, cx| Tooltip::new(me_tip.clone()).build(w, cx)))
@@ -436,13 +436,13 @@ impl PullsView {
             .when(can_create, |d| d.child({
                 let tip: SharedString = format!("Create a pull request for {branch}").into();
                 // Swift: a bordered "+ Create Pull Request…" button, not a bare icon (PC-05).
-                ui::pill("pr-create", "Create Pull Request…").flex_row_reverse().child(ui::icon("plus")).tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                ui::button("pr-create", "Create Pull Request…").flex_row_reverse().child(ui::icon("plus")).tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .on_click(move |_, _, cx| app.update(cx, |a, cx| a.emit(AppEvent::CreatePull { worktree: wt.clone() }, cx)))
             }))
             .child(div().flex_1())
             // A refresh that failed while PRs show: say so (the Swift app hid it, FLOWS.md §14).
-            .when_some(stale_error, |d, e| d.child(div().id("pr-list-error").flex().items_center().gap_1().text_size(px(11.5)).text_color(theme::accent())
-                .child(ui::icon("triangle-alert").text_color(theme::accent())).child("Couldn't refresh")
+            .when_some(stale_error, |d, e| d.child(div().id("pr-list-error").flex().items_center().gap_1().text_size(px(11.5)).text_color(theme::orange())
+                .child(ui::icon("triangle-alert").text_color(theme::orange())).child("Couldn't refresh")
                 .tooltip(move |w, cx| Tooltip::new(e.clone()).build(w, cx))))
             .map(|d| if loading { d.child(ui::icon("loader").text_color(theme::text_faint())) }
                      else { d.when_some(updated, |d, u| d.child(div().text_size(px(11.5)).text_color(theme::text_faint()).child(u))) })
@@ -501,7 +501,7 @@ impl Render for PullsView {
                 let kind = if r.host == "github.com" { "GitHub" } else { "Forgejo" };
                 root.child(ui::empty_state("user-plus", format!("Connect {}", r.host),
                     format!("Add a {kind} account for {} to review pull requests for {}/{}.", r.host, r.owner, r.name))
-                    .child(ui::pill_primary("pr-open-settings", "Open Settings…", theme::blue())
+                    .child(ui::button_primary("pr-open-settings", "Open Settings…")
                         .on_click(|_, w, cx| w.dispatch_action(Box::new(OpenSettings), cx))))
                     .into_any_element()
             }

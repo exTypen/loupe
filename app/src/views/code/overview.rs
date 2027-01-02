@@ -238,10 +238,10 @@ fn kind_color(k: FactKind) -> Hsla {
     match k {
         FactKind::Added => theme::green(),
         FactKind::Removed => theme::red(),
-        FactKind::Changed => theme::accent(),
+        FactKind::Changed => theme::orange(),
         FactKind::Renamed => theme::purple(),
         FactKind::Info => theme::text_muted(),
-        FactKind::Warning => theme::accent(),
+        FactKind::Warning => theme::orange(),
     }
 }
 
@@ -312,15 +312,15 @@ fn subheading(t: impl Into<SharedString>) -> gpui_kit::Div {
 fn caption(t: impl Into<SharedString>) -> gpui_kit::Div { div().text_size(px(11.)).text_color(theme::text_muted()).child(t.into()) }
 fn faint(t: impl Into<SharedString>) -> gpui_kit::Div { div().text_size(px(11.)).text_color(theme::text_faint()).child(t.into()) }
 fn mono(t: impl Into<SharedString>, size: f32) -> gpui_kit::Div {
-    div().font_family(theme::CODE_FONT).text_size(px(size)).text_color(theme::text_muted()).child(t.into())
+    div().font_family(theme::code_font()).text_size(px(size)).text_color(theme::text_muted()).child(t.into())
 }
 
 /// "+2 −6 ~3", zeroes left out.
 fn deltas(a: usize, r: usize, c: usize) -> gpui_kit::Div {
-    div().flex().gap(px(5.)).text_size(px(11.)).font_family(theme::CODE_FONT)
+    div().flex().gap(px(5.)).text_size(px(11.)).font_family(theme::code_font())
         .when(a > 0, |d| d.child(div().text_color(theme::green()).child(format!("+{a}"))))
         .when(r > 0, |d| d.child(div().text_color(theme::red()).child(format!("−{r}"))))
-        .when(c > 0, |d| d.child(div().text_color(theme::accent()).child(format!("~{c}"))))
+        .when(c > 0, |d| d.child(div().text_color(theme::orange()).child(format!("~{c}"))))
 }
 
 fn link(id: impl Into<String>, label: impl Into<SharedString>) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -346,7 +346,7 @@ fn token_color(k: TokenKind) -> Hsla {
         TokenKind::Keyword | TokenKind::Macro => theme::purple(),
         TokenKind::String => theme::green(),
         TokenKind::Comment => theme::text_faint(),
-        TokenKind::Number | TokenKind::Attribute => theme::accent(),
+        TokenKind::Number | TokenKind::Attribute => theme::orange(),
         TokenKind::Type => theme::blue(),
         TokenKind::Function => theme::text(),
         _ => theme::text_muted(),
@@ -373,7 +373,7 @@ fn code_block(id: String, text: &str, path: &str, kind: Option<FactKind>, max: u
     div().flex().flex_col().w_full().rounded(px(6.)).border_1().border_color(theme::border()).bg(theme::canvas())
         .when_some(tint, |d, t| d.bg(t.opacity(0.07)))
         .child(div().id(ElementId::Name(format!("{id}-scroll").into())).overflow_x_scroll().px(px(9.)).py(px(7.))
-            .font_family(theme::CODE_FONT).text_size(px(11.)).line_height(px(15.)).text_color(theme::text())
+            .font_family(theme::code_font()).text_size(px(11.)).line_height(px(15.)).text_color(theme::text())
             .children(all[..shown].iter().zip(spans).map(|(l, s)| div().flex().gap(px(8.)).whitespace_nowrap()
                 .when_some(mark, |d, m| d.child(div().w(px(8.)).flex_none().text_color(theme::text_muted()).child(m)))
                 .child(highlighted(l.clone(), &s)))))
@@ -388,7 +388,7 @@ fn line_diff(id: String, before: &str, after: &str) -> AnyElement {
     let texts: Vec<String> = rows.iter().map(|r| r.1.replace('\t', "    ")).collect();
     let spans = syntax::highlight_snippet(&texts, "x.sql");
     div().id(ElementId::Name(id.into())).overflow_x_scroll().w_full().py(px(6.)).rounded(px(6.)).border_1().border_color(theme::border())
-        .bg(theme::canvas()).font_family(theme::CODE_FONT).text_size(px(11.)).line_height(px(15.)).text_color(theme::text())
+        .bg(theme::canvas()).font_family(theme::code_font()).text_size(px(11.)).line_height(px(15.)).text_color(theme::text())
         .children(rows.iter().zip(texts).zip(spans).map(|(((m, _), t), s)| div().flex().gap(px(6.)).px(px(9.)).whitespace_nowrap()
             .when(*m == '+', |d| d.bg(theme::added_bg())).when(*m == '-', |d| d.bg(theme::removed_bg()))
             .child(div().w(px(8.)).flex_none().text_color(if *m == '+' { theme::green() } else { theme::red() })
@@ -752,7 +752,7 @@ impl ChangeOverview {
         let (p, line) = (f.path.clone(), f.line);
         div().flex().flex_col().gap(px(8.)).px(px(12.)).py(px(9.))
             .child(div().flex().items_start().gap(px(10.))
-                .child(ui::icon("triangle-alert").size(px(14.)).text_color(theme::accent()))
+                .child(ui::icon("triangle-alert").size(px(14.)).text_color(theme::orange()))
                 .child(div().flex().flex_col().gap(px(2.)).flex_1().min_w_0()
                     .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(f.title.clone()))
                     .children(f.notes.iter().map(|n| caption(n.clone()))))
@@ -856,7 +856,7 @@ fn value_line(f: &LensFact) -> Option<String> {
 }
 
 fn tag(t: &str, warn: bool) -> gpui_kit::Div {
-    div().flex_none().text_size(px(11.)).text_color(if warn { theme::accent() } else { theme::text_muted() }).child(t.to_string())
+    div().flex_none().text_size(px(11.)).text_color(if warn { theme::orange() } else { theme::text_muted() }).child(t.to_string())
 }
 
 fn dependency_row(f: &LensFact) -> gpui_kit::Div {
@@ -879,7 +879,7 @@ fn config_row(f: &LensFact) -> gpui_kit::Div {
     div().flex().flex_col().gap(px(2.)).px(px(10.)).py(px(6.)).w_full()
         .child(div().flex().items_center().gap(px(8.))
             .child(status_symbol(f.kind, 12.))
-            .child(div().flex_1().min_w_0().text_ellipsis_start().whitespace_nowrap().overflow_hidden().font_family(theme::CODE_FONT)
+            .child(div().flex_1().min_w_0().text_ellipsis_start().whitespace_nowrap().overflow_hidden().font_family(theme::code_font())
                 .text_size(px(11.5)).text_color(theme::text())
                 .child(StyledText::new(text).with_highlights([(0..dim, HighlightStyle { color: Some(theme::text_muted()), ..Default::default() })])))
             .when_some(f.tag.clone(), |d, t| { let w = t == "breaking"; d.child(tag(&t, w)) }))
@@ -894,12 +894,12 @@ fn code_row(f: &LensFact) -> gpui_kit::Div {
     let warn = f.kind == FactKind::Warning;
     div().flex().items_start().gap(px(8.)).px(px(10.)).py(px(6.)).w_full()
         .child(match f.kind {
-            FactKind::Warning => div().w(px(14.)).child(ui::icon("triangle-alert").size(px(11.)).text_color(theme::accent())).into_any_element(),
+            FactKind::Warning => div().w(px(14.)).child(ui::icon("triangle-alert").size(px(11.)).text_color(theme::orange())).into_any_element(),
             FactKind::Info => div().w(px(14.)).child(ui::icon("copy").size(px(11.))).into_any_element(),
             k => status_symbol(k, 12.),
         })
         .child(div().flex().flex_col().gap(px(2.)).flex_1().min_w_0()
-            .child(div().truncate().text_size(px(12.)).text_color(theme::text()).when(!warn, |d| d.font_family(theme::CODE_FONT)).child(f.title.clone()))
+            .child(div().truncate().text_size(px(12.)).text_color(theme::text()).when(!warn, |d| d.font_family(theme::code_font())).child(f.title.clone()))
             .when_some(f.detail.clone(), |d, t| d.child(caption(t).line_clamp(2))))
         .when_some(f.tag.clone(), |d, t| d.child(tag(&t, false)))
 }
@@ -907,8 +907,8 @@ fn code_row(f: &LensFact) -> gpui_kit::Div {
 fn follow_up_row(f: &LensFact) -> gpui_kit::Div {
     let at = f.tag.as_deref().and_then(|t| f.title.find(t).map(|i| i..i + t.len()));
     div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.)).w_full()
-        .child(div().flex_1().min_w_0().truncate().font_family(theme::CODE_FONT).text_size(px(11.5)).text_color(theme::text_muted())
-            .child(StyledText::new(f.title.clone()).with_highlights(at.map(|r| (r, HighlightStyle { color: Some(theme::accent()), ..Default::default() })))))
+        .child(div().flex_1().min_w_0().truncate().font_family(theme::code_font()).text_size(px(11.5)).text_color(theme::text_muted())
+            .child(StyledText::new(f.title.clone()).with_highlights(at.map(|r| (r, HighlightStyle { color: Some(theme::orange()), ..Default::default() })))))
         .child(faint(ov::location_label(f)).flex_none())
 }
 

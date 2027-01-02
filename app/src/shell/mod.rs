@@ -6,55 +6,46 @@ pub mod sidebar;
 pub mod switcher;
 pub mod worktrees;
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext as _, Context, Entity, ExternalPaths, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, PathPromptOptions, Render, SharedString,
+    AnyElement, AnyView, App, AppContext as _, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, FontWeight,
+    InteractiveElement as _, IntoElement, Modifiers, MouseButton, ParentElement as _, PathPromptOptions, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
-    component::{
-        TitleBar,
-        input::{InputEvent, InputState},
-    },
+    component::{TitleBar, tooltip::Tooltip},
 };
+use gpui_ui::overlay::{self, Dialog, OverlayEvent, Overlays};
+use gpui_ui::sidebar::Sidebar;
 
 use crate::state::{AppEvent, AppModel, WorktreeModel};
 use crate::{theme, ui, views};
 use keys::*;
-use model::{Status, Worktree, branch_label, last_component, row_title, tilde};
+use model::{Status, Worktree, branch_label, row_title, tilde};
 
 pub use crate::state::{DiffControls, Tab, ViewMode};
-
-struct Toast { id: u64, text: SharedString, undoable: bool }
 
 pub struct Shell {
     /// The app's model; named `workspace` since the shell's first version.
     pub workspace: Entity<AppModel>,
     /// The Changes / History / Pull Requests views (views::changes, views::history, views::pulls).
     pub views: [AnyView; 3],
-    sidebar_open: bool,
-    /// The sidebar sliding open (true) or shut (false), keyed so a toggle mid-slide restarts it; cleared once it ends.
-    sidebar_slide: Option<(u64, bool)>,
-    sidebar_timer: Option<Task<()>>,
+    sidebar: Entity<Sidebar<sidebar::Repos>>,
+    /// Dialogs and the toast.
+    overlays: Entity<Overlays>,
+    /// ⌥⌘ is held: the sidebar's rows show their numbers.
+    hints: Rc<Cell<bool>>,
+    /// Where the title bar's content starts, right of the window's own buttons.
+    bar_left: Rc<Cell<f32>>,
+    /// The error the alert on screen shows.
+    alert: Option<String>,
     focus: FocusHandle,
-    filter: Entity<InputState>,
     switcher: Option<Entity<switcher::Switcher>>,
     branches: Option<Entity<branches::BranchPicker>>,
-    toast: Option<Toast>,
-    toast_timer: Option<Task<()>>,
-    next_toast: u64,
     /// The selected worktree's model, observed so the toolbar and alert follow its busy / error / ahead / behind.
     watched: Option<(Entity<WorktreeModel>, Subscription)>,
-    modal: Option<sidebar::Modal>,
-    swipe: Option<sidebar::Swipe>,
-    slide: Option<sidebar::Slide>,
-    slide_timer: Option<Task<()>>,
-    next_slide: u64,
-    page_width: std::rc::Rc<std::cell::Cell<f32>>,
-    /// The shown space's index, to slide when a dot click (or a jump) changes it; `settling`: a swipe did.
-    last_space: usize,
-    settling: bool,
     /// The tab last shown, to move focus into the next one (DV-32).
     shown_tab: Tab,
     /// Whether an overlay was up, so its dismissal can hand focus back to the shown view.
@@ -64,9 +55,20 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(app: Entity<AppModel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter worktrees"));
+        let overlays = cx.new(|_| Overlays::new());
+        let hints = Rc::new(Cell::new(false));
+        let repos = sidebar::Repos { app: app.clone(), overlays: overlays.clone(), hints: hints.clone() };
+        let sidebar = cx.new(|cx| Sidebar::new(repos, overlays.clone(), sidebar::options(), window, cx));
         let subs = vec![
-            cx.observe(&app, |s, _, cx| { s.watch_selected(cx); s.follow_space(cx); s.update_undo_title(cx); cx.notify() }),
+            cx.observe(&app, |s, _, cx| {
+                s.watch_selected(cx); s.update_undo_title(cx); s.sync_alert(cx);
+                s.sidebar.update(cx, |_, cx| cx.notify());
+                cx.notify()
+            }),
+            cx.subscribe(&sidebar, |s, _, e, cx| s.sidebar_event(e, cx)),
+            cx.observe(&sidebar, |_, _, cx| cx.notify()),
+            cx.observe(&overlays, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&overlays, window, |s, _, _: &OverlayEvent, w, cx| s.focus_shown(w, cx)),
             cx.subscribe_in(&app, window, |s, _, e: &AppEvent, w, cx| match e {
                 AppEvent::Toast { text, undoable } => s.show_toast(text.clone(), *undoable, cx),
                 AppEvent::NewWorktree { repo, base } => worktrees::open_add_worktree(&s.workspace, repo.clone(), base.clone(), w, cx),
@@ -75,8 +77,9 @@ impl Shell {
             // Back from the browser, where a pull request may have been merged.
             cx.observe_window_activation(window, |s, w, cx| if w.is_window_active() {
                 s.workspace.update(cx, |a, cx| a.check_merged_pulls(None, Some(crate::state::merged::STALE), cx))
-            }),
-            cx.subscribe(&filter, |_, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { cx.notify() }),
+            } else { s.set_hints(false, cx) }),
+            // macOS switched between light and dark (or Auto did).
+            cx.observe_window_appearance(window, |_, _, cx| ui::apply_appearance(cx)),
             cx.observe_in(&app, window, |s, a, w, cx| {
                 let t = a.read(cx).tab;
                 if t != s.shown_tab { s.shown_tab = t; s.focus_shown(w, cx) }
@@ -96,12 +99,9 @@ impl Shell {
         subs.extend(views::install(&app, window, cx));
         let focus = cx.focus_handle();
         focus.focus(window, cx);
-        let mut s = Self { workspace: app, views, sidebar_open: true, sidebar_slide: None, sidebar_timer: None, focus, filter, switcher: None, branches: None,
-                           toast: None, toast_timer: None, next_toast: 0, watched: None, modal: None, swipe: None, slide: None,
-                           slide_timer: None, next_slide: 0, page_width: Default::default(), last_space: 0, settling: false,
-                           shown_tab: Tab::Changes, had_overlay: false, _subs: subs };
+        let mut s = Self { workspace: app, views, sidebar, overlays, hints, bar_left: Default::default(), alert: None, focus, switcher: None,
+                           branches: None, watched: None, shown_tab: Tab::Changes, had_overlay: false, _subs: subs };
         s.shown_tab = s.workspace.read(cx).tab;
-        s.last_space = s.space_index(cx);
         s.watch_selected(cx);
         s
     }
@@ -123,22 +123,8 @@ impl Shell {
     fn watch_selected(&mut self, cx: &mut Context<Self>) {
         let m = self.workspace.read(cx).selected_model();
         if m.as_ref().map(|m| m.entity_id()) == self.watched.as_ref().map(|w| w.0.entity_id()) { return }
-        self.watched = m.map(|m| { let sub = cx.observe(&m, |s, _, cx| { s.update_undo_title(cx); cx.notify() }); (m, sub) });
-    }
-
-    fn space_index(&self, cx: &App) -> usize {
-        let ws = self.workspace.read(cx);
-        ws.spaces.iter().position(|s| s.id == ws.current_space).unwrap_or(0)
-    }
-
-    /// A dot click, ⌘K or a PR checkout changed the space: slide the pages from the old one (a swipe already did).
-    fn follow_space(&mut self, cx: &mut Context<Self>) {
-        let ix = self.space_index(cx);
-        if ix == self.last_space { return }
-        let old = std::mem::replace(&mut self.last_space, ix);
-        if std::mem::take(&mut self.settling) { return }
-        let step = ix as isize - old as isize;
-        self.start_slide(old, step, step as f32 * self.page_width.get(), cx);
+        self.watched = m.map(|m| { let sub = cx.observe(&m, |s, _, cx| { s.update_undo_title(cx); s.sync_alert(cx); cx.notify() }); (m, sub) });
+        self.sync_alert(cx);
     }
 
     /// Edit › "Undo <label>" follows the selected worktree's stack.
@@ -154,7 +140,10 @@ impl Shell {
         let t = m.update(cx, |m, cx| m.undo_or_refusal(cx));
         cx.spawn(async move |this, cx| {
             let Some(r) = t.await else { return };
-            this.update(cx, |s, cx| { s.modal = Some(sidebar::Modal::CantUndo { message: r.message, revert: r.revert }); cx.notify() }).ok();
+            this.update(cx, |s, cx| {
+                let d = sidebar::cant_undo_dialog(&cx.entity(), r.message, r.revert);
+                s.overlays.update(cx, |o, cx| o.open(d, cx));
+            }).ok();
         }).detach();
     }
 
@@ -169,7 +158,7 @@ impl Shell {
         let Some(m) = self.selected() else { return };
         if self.branches.take().is_some() { cx.notify(); return }
         let p = cx.new(|cx| branches::BranchPicker::new(m, window, cx));
-        self._subs.push(cx.subscribe_in(&p, window, |this, _, _: &gpui_kit::DismissEvent, window, cx| {
+        self._subs.push(cx.subscribe_in(&p, window, |this, _, _: &DismissEvent, window, cx| {
             this.branches = None;
             this.focus.focus(window, cx);
             cx.notify();
@@ -178,33 +167,45 @@ impl Shell {
         cx.notify();
     }
 
-    /// "Discard of a.txt · Undo" after a destructive action (`undoable`), "Undone: …" after an undo; gone after
-    /// six seconds. One timer, no animation: nothing runs while it shows.
+    /// "Discarded a.txt  Undo" after a destructive action (`undoable`), "Undone: …" after an undo.
     pub fn show_toast(&mut self, text: impl Into<SharedString>, undoable: bool, cx: &mut Context<Self>) {
-        self.next_toast += 1;
-        let id = self.next_toast;
-        self.toast = Some(Toast { id, text: text.into(), undoable });
-        self.toast_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_secs(6)).await;
-            this.update(cx, |s, cx| if s.toast.as_ref().is_some_and(|t| t.id == id) { s.toast = None; cx.notify() }).ok();
-        }));
-        cx.notify();
+        let undo = undoable.then(|| overlay::callback(|w, cx| w.dispatch_action(Box::new(Undo), cx)));
+        self.overlays.update(cx, |o, cx| o.show_toast(if undoable { "circle-check" } else { "undo-2" }, text, undo, cx));
     }
 
-    pub fn hide_toast(&mut self, cx: &mut Context<Self>) { self.toast = None; self.toast_timer = None; cx.notify() }
+    /// The git error alert (SH-06, SH-25) follows the selected worktree's error, else the app's. OK clears it.
+    fn sync_alert(&mut self, cx: &mut Context<Self>) {
+        const KEY: &str = "error";
+        let model = self.selected().filter(|m| m.read(cx).state.error.is_some());
+        let text = match &model { Some(m) => m.read(cx).state.error.clone(), None => self.workspace.read(cx).error.clone() };
+        if text == self.alert { return }
+        self.alert = text.clone();
+        let (me, app) = (cx.entity().downgrade(), self.workspace.clone());
+        // App-level failures are titled "Error", a worktree's git failures "Git".
+        let title = if model.is_some() { "Git" } else { "Error" };
+        self.overlays.update(cx, |o, cx| {
+            o.close_key(KEY, cx);
+            let Some(text) = text else { return };
+            o.open(Dialog::alert(title, text, move |_, cx| {
+                me.update(cx, |s, _| s.alert = None).ok();
+                match &model {
+                    Some(m) => m.update(cx, |m, cx| m.clear_error(cx)),
+                    None => app.update(cx, |a, cx| { a.error = None; cx.notify() }),
+                }
+            }).key(KEY), cx);
+        });
+    }
+
+    fn set_hints(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.hints.replace(on) != on { self.sidebar.update(cx, |_, cx| cx.notify()) }
+    }
 
     fn set_tab(&mut self, t: Tab, cx: &mut Context<Self>) { self.workspace.update(cx, |a, cx| a.set_tab(t, cx)) }
 
-    fn filter_text(&self, cx: &App) -> String { self.filter.read(cx).value().to_string() }
-
-    /// The worktrees the shown space lists, in order: what ⌥⌘1…9 pick from.
-    fn visible(&self, cx: &App) -> Vec<(String, Worktree)> {
-        let ws = self.workspace.read(cx);
-        visible_in(ws, ws.repo_paths(), &self.filter_text(cx))
-    }
-
+    /// The `n`th worktree the sidebar lists: what ⌥⌘1…9 pick.
     fn select_nth(&mut self, n: usize, cx: &mut Context<Self>) {
-        if let Some((_, w)) = self.visible(cx).into_iter().nth(n) { self.workspace.update(cx, |ws, cx| ws.select(Some(w.path), cx)) }
+        let Some(path) = self.sidebar.read(cx).visible_leaves(cx).into_iter().nth(n) else { return };
+        self.workspace.update(cx, |ws, cx| ws.select(Some(path.to_string()), cx))
     }
 
     fn open_repository(&mut self, cx: &mut Context<Self>) {
@@ -219,8 +220,8 @@ impl Shell {
 
     fn open_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.switcher.is_some() { return }
-        let s = cx.new(|cx| switcher::Switcher::new(self.workspace.clone(), window, cx));
-        self._subs.push(cx.subscribe_in(&s, window, |this, _, _: &gpui_kit::DismissEvent, window, cx| {
+        let s = cx.new(|cx| switcher::Switcher::new(switcher::Worktrees::new(self.workspace.clone()), window, cx));
+        self._subs.push(cx.subscribe_in(&s, window, |this, _, _: &DismissEvent, window, cx| {
             this.switcher = None;
             this.focus.focus(window, cx);
             cx.notify();
@@ -229,83 +230,93 @@ impl Shell {
         cx.notify();
     }
 
-    fn title_bar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn title_bar(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let ws = self.workspace.read(cx);
         let wt = ws.selected_worktree().cloned();
         let tab_ix = ws.tab.index();
-        let (controls, full_mode) = (ws.controls().clone(), ws.full_mode);
+        let (full, full_mode) = (ws.controls().full, ws.full_mode);
         // The model's own numbers: fresher than the sidebar's copy, and busy shows which operation runs.
         let (behind, ahead, busy, branch) = self.selected().map(|m| { let s = &m.read(cx).state; (s.behind, s.ahead, s.busy.clone(), (s.branch.clone(), s.head_oid.clone())) })
             .unwrap_or_default();
+        let (open, side) = { let s = self.sidebar.read(cx); (s.is_open(), match s.width() { w if w > 1. => w, _ => s.options.width }) };
+        // The labels go before the branch's name does.
+        let roomy = f32::from(window.viewport_size().width) - if open { side } else { 0. } > 900.;
         let me = cx.entity();
-        let remote_button = |id: &'static str, icon: &str, label: &str, action: Box<dyn gpui_kit::Action>| {
-            let running = busy.as_deref() == Some(label);
-            title_button(id, icon)
-                .when(running, |d| d.bg(theme::selected()))
-                .when(busy.is_some(), |d| d.opacity(if running { 1. } else { 0.4 }))
-                .when(busy.is_none(), |d| d.on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx)))
+        // ↓ Pull 2: the count is what would come; the running one says so instead.
+        let remote = |id: &'static str, icon: &str, label: &'static str, count: u32, doing: &str, action: Box<dyn gpui_kit::Action>| {
+            let running = busy.as_deref() == Some(doing);
+            let text = if running { format!("{doing}…") } else {
+                match (roomy, count) { (true, 0) => label.into(), (true, n) => format!("{label} {n}"), (false, 0) => String::new(), (false, n) => n.to_string() }
+            };
+            div().id(id).flex().flex_none().items_center().gap_1().h(px(28.)).px_2().rounded(theme::radius_button()).text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
+                .text_color(if busy.is_some() && !running { theme::text_faint() } else { theme::text() })
+                .child(ui::icon(icon)).when(!text.is_empty(), |d| d.child(text))
+                .tooltip(move |w, cx| Tooltip::new(label).build(w, cx))
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                .when(busy.is_none(), |d| d.cursor_pointer().hover(|s| s.bg(theme::hover())).on_click(move |_, w, cx| w.dispatch_action(action.boxed_clone(), cx)))
         };
-        TitleBar::new().h(px(42.)).bg(theme::sidebar()).border_b_0()
-            .child(div().flex().items_center().size_full().pr_2()
-                // Left: the sidebar toggle, then fetch / pull / push beside the branch they act on.
-                .child(div().flex().flex_1().items_center().gap_1().min_w_0()
-                    .child(title_button("toggle-sidebar", "panel-left").on_click(cx.listener(|s, _, _, cx| s.toggle_sidebar(cx))).test_support())
-                    // Nothing selected: the window's own title, as Swift shows it (SH-04).
-                    .when(wt.is_none(), |d| d.child(div().pl_2().font_weight(FontWeight::SEMIBOLD).child("Loupe")))
-                    .when_some(wt.clone(), |d, wt| d
-                        .child(div().w(px(10.)))
-                        .child(branch_button(&wt, branch))
-                        .child(remote_button("fetch", "refresh-cw", "Fetching", Box::new(Fetch)))
-                        .child(remote_button("pull", "arrow-down", "Pulling", Box::new(Pull))
-                            .when(behind > 0, |d| d.child(ui::kbd(behind.to_string()).mr_1())))
-                        .child(remote_button("push", "arrow-up", "Pushing", Box::new(Push))
-                            .when(ahead > 0, |d| d.child(ui::kbd(ahead.to_string()).mr_1())))
-                        // What's running, in words: the only progress a git operation gives.
-                        .when_some(busy.clone(), |d, b| d.child(div().pl_1().text_size(px(12.)).text_color(theme::text_muted()).child(format!("{b}…"))))))
-                // Center: the view switch.
-                .when(wt.is_some(), |d| d.child(ui::segmented("tabs", &["Changes", "History", "Pull Requests"], tab_ix,
-                    move |i, _, cx| me.update(cx, |s, cx| s.set_tab(Tab::ALL[i], cx)))))
-                // Right: Compact/Full and the view mode while a diff shows, then search and settings.
-                .child(div().flex().flex_1().items_center().justify_end().gap_1()
-                    .when(controls.full, |d| {
-                        let app = self.workspace.clone();
-                        d.child(ui::segmented("mode", &["Compact", "Full"], full_mode as usize,
-                            move |i, _, cx| app.update(cx, |a, cx| a.set_full_mode(i == 1, cx))))
-                    })
-                    .when_some(controls.view.clone(), |d, (modes, cur, set)| {
-                        let names: Vec<&str> = modes.iter().map(|m| match m { ViewMode::Overview => "Overview", ViewMode::Files => "Files", ViewMode::Conversation => "Conversation" }).collect();
-                        let sel = modes.iter().position(|m| *m == cur).unwrap_or(0);
-                        d.child(ui::segmented("view", &names, sel, move |i, w, cx| set(modes[i], w, cx)))
-                    })
-                    .child(title_button("go-to", "search").on_click(|_, w, cx| w.dispatch_action(Box::new(GoToWorktree), cx)))
-                    .child(title_button("settings", "settings").on_click(|_, w, cx| w.dispatch_action(Box::new(OpenSettings), cx)))))
+        let left = self.bar_left.clone();
+        let at = left.get();
+        // What runs without a button of its own ("Undoing").
+        let other = busy.clone().filter(|b| !["Fetching", "Pulling", "Pushing"].contains(&b.as_str()));
+        TitleBar::new().h(theme::STRIP_HEIGHT).bg(theme::sidebar()).border_b_0()
+            .child(div().relative().flex().items_center().size_full()
+                .child(gpui_kit::canvas(move |b, _, _| left.set(b.left().as_f32()), |_, _, _, _| {}).absolute().size_full())
+                // Over the sidebar: its own switch, so the branch starts where the content does.
+                .child(div().flex().flex_none().items_center().pl_1().h_full().when(open, |d| d.w(px((side - at).max(36.))))
+                    .child(title_button("toggle-sidebar", "panel-left").on_click(cx.listener(|s, _, _, cx| s.sidebar.update(cx, |b, cx| b.toggle(cx)))).test_support()))
+                .child(div().flex().flex_1().min_w_0().items_center().h_full().px_2().gap_2().when(open, |d| d.border_l_1().border_color(theme::border()))
+                    .child(div().flex().flex_1().items_center().gap_0p5().min_w_0()
+                        // Nothing selected: the window's own title (SH-04).
+                        .when(wt.is_none() && !open, |d| d.child(div().pl_2().font_weight(FontWeight::SEMIBOLD).child("Loupe")))
+                        .when_some(wt.clone(), |d, wt| d
+                            .child(branch_button(&wt, branch))
+                            .child(remote("pull", "arrow-down", "Pull", behind as u32, "Pulling", Box::new(Pull)))
+                            .child(remote("push", "arrow-up", "Push", ahead as u32, "Pushing", Box::new(Push)))
+                            .child(title_button("fetch", "refresh-cw").tooltip(|w, cx| Tooltip::new("Fetch").build(w, cx))
+                                .when(busy.as_deref() == Some("Fetching"), |d| d.bg(theme::selected()))
+                                .when(busy.is_none(), |d| d.on_click(|_, w, cx| w.dispatch_action(Box::new(Fetch), cx))))
+                            .when_some(other, |d, b| d.child(div().pl_1().truncate().text_size(px(12.)).text_color(theme::text_muted()).child(format!("{b}…"))))))
+                    .when(wt.is_some(), |d| d.child(ui::segmented("tabs", &["Changes", "History", "Pull Requests"], tab_ix,
+                        move |i, _, cx| me.update(cx, |s, cx| s.set_tab(Tab::ALL[i], cx)))))
+                    // Compact/Full while a diff shows, then search and settings.
+                    .child(div().flex().flex_1().items_center().justify_end().gap_1()
+                        .when(full, |d| {
+                            let app = self.workspace.clone();
+                            d.child(ui::segmented("mode", &["Compact", "Full"], full_mode as usize,
+                                move |i, _, cx| app.update(cx, |a, cx| a.set_full_mode(i == 1, cx))).mr_1())
+                        })
+                        .child(title_button("go-to", "search").on_click(|_, w, cx| w.dispatch_action(Box::new(GoToWorktree), cx)))
+                        .child(title_button("settings", "settings").on_click(|_, w, cx| w.dispatch_action(Box::new(OpenSettings), cx))))))
             .into_any_element()
     }
 
     fn content(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let ws = self.workspace.read(cx);
-        let panel = div().size_full().bg(theme::canvas()).border_l_1().border_t_1().border_color(theme::border())
-            .overflow_hidden();
-        if ws.selected_worktree().is_none() {
-            return panel.child(ui::empty_state("git-branch", "No Worktree Selected", "Open a repository to review its changes and pull requests.")
-                .child(div().pt_2().child(ui::pill("open-repo-empty", "Open Repository…").on_click(|_, w, cx| w.dispatch_action(Box::new(OpenRepository), cx))))).into_any_element();
-        };
+        let panel = div().size_full().bg(theme::canvas()).border_t_1().border_color(theme::border()).overflow_hidden()
+            .when(self.sidebar.read(cx).is_open(), |d| d.border_l_1());
+        if ws.selected_worktree().is_none() { return panel.child(self.welcome(cx)).into_any_element() }
         panel.child(self.views[ws.tab.index()].clone()).into_any_element()
     }
-}
 
-/// `repos`' listed worktrees in sidebar order: inside expanded repos, or every repo while the filter matches.
-pub(crate) fn visible_in(ws: &AppModel, repos: &[String], filter: &str) -> Vec<(String, Worktree)> {
-    let q = filter.to_lowercase();
-    let tokens: Vec<&str> = q.split(' ').filter(|t| !t.is_empty()).collect();
-    repos.iter().flat_map(|r| {
-        // Filtering looks inside collapsed repos too: a match shouldn't hide behind a chevron.
-        let open = !tokens.is_empty() || !ws.collapsed.contains(r);
-        ws.worktrees_of(r).iter().filter(move |_| open).filter(|w| {
-            let hay = format!("{} {} {}", last_component(r), w.branch.as_deref().unwrap_or(""), w.name()).to_lowercase();
-            tokens.iter().all(|t| hay.contains(t))
-        }).map(|w| (r.clone(), w.clone())).collect::<Vec<_>>()
-    }).collect()
+    /// Nothing selected: the two things to start with (one, once an account is there).
+    fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app = self.workspace.clone();
+        let step = |icon: &str, title: &'static str, text: &'static str, button: Stateful<Div>| div().flex().items_center().gap_3p5().py_3().border_t_1().border_color(theme::border())
+            .child(ui::icon(icon).size(px(17.)))
+            .child(div().flex().flex_col().flex_1().min_w_0().gap_0p5().child(div().font_weight(FontWeight::MEDIUM).child(title))
+                .child(div().text_size(px(12.5)).text_color(theme::text_muted()).child(text)))
+            .child(button);
+        div().size_full().flex().items_center().justify_center().p_8().child(div().w_full().max_w(px(560.)).flex().flex_col()
+            .child(div().text_size(px(24.)).line_height(px(30.)).font_weight(FontWeight::SEMIBOLD).child("Open a repository"))
+            .child(div().pt_2().pb_6().text_size(px(13.5)).line_height(px(21.)).text_color(theme::text_muted())
+                .child("Its worktrees, changes and pull requests show up in the sidebar. Loupe reads the folder where it is and moves nothing."))
+            .child(step("folder-open", "Choose a folder", "Any folder with a git repository in it",
+                ui::button_primary("open-repo-empty", "Open repository…").child(div().text_size(px(11.)).child("⌘O")).on_click(|_, w, cx| w.dispatch_action(Box::new(OpenRepository), cx))))
+            .when(self.workspace.read(cx).accounts.is_empty(), |d| d.child(step("git-pull-request", "Add an account", "Needed for pull requests, checks and HTTPS push",
+                ui::button("add-account-empty", "Add account…").on_click(move |_, _, cx| views::settings::open(app.clone(), cx)))))
+            .child(ui::divider()))
+    }
 }
 
 /// Focus is in a text input (gpui-component's "Input" key context).
@@ -321,34 +332,42 @@ fn beep() {
     }
 }
 
-/// A row's look, shared by the sidebar and the quick switcher: icon, title over branch, merged/ahead/behind,
-/// change count, lock. Merged into another branch than the default one, the second line says which: it isn't on main
-/// yet.
-/// `lead`: the quick switcher's repo name, first.
-pub(crate) fn worktree_row_body(id: SharedString, repo: &str, wt: &Worktree, st: Status, selected: bool, lead: Option<String>) -> gpui_kit::Stateful<gpui_kit::Div> {
+/// A worktree's one line, shared by the sidebar and the quick switcher: its pull request's state as the icon, the
+/// folder, the branch when it says more, then ahead/behind, the change count and a lock. Work merged into another
+/// branch than the default one names that branch: it isn't on main yet.
+/// `repo_name`: the quick switcher's, last. `hint`: "⌥⌘1" while those keys are held.
+pub(crate) fn worktree_row_body(id: SharedString, repo: &str, wt: &Worktree, st: Status, selected: bool, repo_name: Option<String>, hint: Option<String>, query: &str) -> Stateful<Div> {
+    // The word of the query this text has.
+    let mark = |t: &str| ui::highlighted(t, query.split(' ').filter(|q| !q.is_empty()).find(|q| t.to_lowercase().contains(&q.to_lowercase())).unwrap_or(""));
     let main = wt.path == repo;
     // Not on the main worktree: the repo's own folder often sits on a long-lived branch main contains.
-    let pull = st.merged_pull.filter(|_| !main);
-    let merged = (st.merged && !main) || pull.is_some();
+    let took = st.merged_pull.as_ref().filter(|_| !main);
+    let merged = (st.merged && !main) || took.is_some();
     // What's on the default branch too, by local git's account, is simply merged.
-    let into = pull.filter(|p| !p.is_default && !st.merged).map(|p| p.base);
-    let elsewhere = into.is_some();
-    let (icon, color) = if main { ("folder", theme::text_muted()) } else if merged { ("git-merge", theme::purple()) } else { ("git-branch", theme::blue()) };
-    ui::list_row(id, selected).h(px(40.)).pl_2p5()
-        .when_some(lead, |d, l| d.child(div().w(px(130.)).flex_none().truncate().text_color(theme::text_muted()).child(l)))
+    let into = took.filter(|p| !p.is_default && !st.merged).map(|p| p.base.clone());
+    let (icon, color) = if main { ("folder", theme::text_muted()) } else if merged { ("git-merge", theme::purple()) } else {
+        ui::branch_icon(st.pull.as_ref().map(|p| p.state))
+    };
+    let title = row_title(wt, repo);
+    let branch = branch_label(wt);
+    ui::list_row(id, selected).when(wt.is_prunable, |d| d.text_color(theme::text_muted()))
         .child(ui::icon(icon).text_color(color))
-        .child(div().flex().flex_col().flex_1().min_w_0()
-            .child(div().truncate().child(row_title(wt, repo)))
-            .child(div().truncate().text_size(px(11.)).map(|d| match into {
-                Some(b) => d.text_color(theme::purple()).child(format!("Merged → {b}")),
-                None => d.text_color(theme::text_faint()).child(branch_label(wt)),
-            })))
-        .child(div().flex().flex_none().items_center().gap_1p5().text_size(px(11.))
-            .when(merged && !elsewhere, |d| d.child(ui::badge_tinted("Merged", theme::purple())))
-            .when(st.ahead > 0, |d| d.child(div().text_color(theme::text_muted()).child(format!("↑{}", st.ahead))))
-            .when(st.behind > 0, |d| d.child(div().text_color(theme::text_muted()).child(format!("↓{}", st.behind))))
-            .when(st.changes > 0, |d| d.child(ui::badge(st.changes.to_string())))
-            .when(wt.is_locked, |d| d.child(ui::icon("lock").size(px(11.)))))
+        .child(div().flex().flex_1().min_w_0().items_center().gap_2()
+            .child(div().max_w(gpui_kit::relative(0.7)).flex_none().truncate().font_weight(FontWeight::MEDIUM).child(mark(&title)))
+            .map(|d| match into {
+                Some(b) => d.child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::purple()).child(format!("Merged → {b}"))),
+                None => d.when(branch != title, |d| d.child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme::text_muted()).child(mark(&branch)))),
+            }))
+        .child(div().flex().flex_none().items_center().gap_1p5().text_size(px(12.)).text_color(theme::text_muted())
+            .map(|d| match hint {
+                Some(h) => d.child(h),
+                None => d.when(wt.is_prunable, |d| d.child("missing"))
+                    .when(st.ahead > 0, |d| d.child(format!("↑{}", st.ahead)))
+                    .when(st.behind > 0, |d| d.child(format!("↓{}", st.behind)))
+                    .when(st.changes > 0, |d| d.child(div().text_color(if selected { theme::text() } else { theme::text_soft() }).child(st.changes.to_string())))
+                    .when(wt.is_locked, |d| d.child(ui::icon("lock").size(px(12.))))
+                    .children(repo_name.map(|r| div().pl_2().child(r))),
+            }))
 }
 
 fn title_button(id: &'static str, icon: &str) -> gpui_kit::Stateful<gpui_kit::Div> {
@@ -356,19 +375,20 @@ fn title_button(id: &'static str, icon: &str) -> gpui_kit::Stateful<gpui_kit::Di
     ui::icon_button(id, icon).on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
 }
 
-/// The branch and the worktree's folder, two lines; a click opens the branch picker.
-/// `live`: the worktree model's branch and HEAD (fresher than the worktree list's).
+/// The branch; a click opens the branch picker. `live`: the worktree model's branch and HEAD (fresher than the
+/// worktree list's).
 fn branch_button(wt: &Worktree, live: (Option<String>, String)) -> impl IntoElement {
     let (branch, head) = if live.1.is_empty() { (wt.branch.clone(), wt.head.clone()) } else { live };
     let title = if head.is_empty() { String::new() } else { branch.unwrap_or_else(|| "detached HEAD".into()) };
-    div().id("branch").flex().flex_col().justify_center().h(px(34.)).px_2().max_w(px(300.)).rounded(px(7.)).cursor_pointer()
+    let tip: SharedString = tilde(&wt.path).into();
+    div().id("branch").flex().items_center().gap_1p5().min_w(px(64.)).h(px(28.)).px_2().max_w(px(300.)).rounded(theme::radius_button()).cursor_pointer()
         .hover(|s| s.bg(theme::hover()))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
         .on_click(|_, w, cx| w.dispatch_action(Box::new(ShowBranches), cx))
-        .child(div().flex().items_center().gap_1()
-            .child(div().truncate().text_size(px(13.)).line_height(px(16.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(ui::icon("chevron-down").size(px(11.)).text_color(theme::text_faint())))
-        .child(div().truncate().text_size(px(11.)).line_height(px(14.)).text_color(theme::text_faint()).child(tilde(&wt.path)))
+        .child(ui::icon("git-branch"))
+        .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(ui::icon("chevron-down").size(px(12.)))
         .test_support()
 }
 
@@ -415,60 +435,29 @@ pub(crate) fn open_in_editor(bundle: &str, path: &str) {
     open_in(bundle, path);
 }
 
-const SIDEBAR_WIDTH: f32 = 260.;
-const SIDEBAR_SLIDE: Duration = Duration::from_millis(260);
-
 impl Shell {
-    pub fn sidebar_open(&self) -> bool { self.sidebar_open }
+    pub fn sidebar_open(&self, cx: &App) -> bool { self.sidebar.read(cx).is_open() }
     /// Whether the sidebar is sliding open or shut right now.
-    pub fn sidebar_sliding(&self) -> bool { self.sidebar_slide.is_some() }
-
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar_open = !self.sidebar_open;
-        self.next_slide += 1;
-        let id = self.next_slide;
-        self.sidebar_slide = Some((id, self.sidebar_open));
-        // Drop the slide once it has played, so nothing stays animated (and the split is resizable again).
-        self.sidebar_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(SIDEBAR_SLIDE + Duration::from_millis(20)).await;
-            this.update(cx, |s, cx| if s.sidebar_slide.is_some_and(|(x, _)| x == id) { s.sidebar_slide = None; cx.notify() }).ok();
-        }));
-        cx.notify();
-    }
+    pub fn sidebar_sliding(&self, cx: &App) -> bool { self.sidebar.read(cx).is_sliding() }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title_bar = self.title_bar(cx);
+        let title_bar = self.title_bar(window, cx);
         let content = self.content(cx);
-        let body = if let Some((id, opening)) = self.sidebar_slide {
-            // While it slides, the sidebar keeps its width inside a clip that grows or shrinks, so its rows don't
-            // reflow; the resizable split comes back once it is open.
-            let w = match self.page_width.get() { w if w > 1. => w, _ => SIDEBAR_WIDTH };
-            use gpui_kit::AnimationExt as _;
-            let clip = div().flex_none().h_full().overflow_hidden()
-                .child(div().w(px(w)).h_full().child(self.sidebar(cx)))
-                .with_animation(("sidebar-slide", id), gpui_kit::Animation::new(SIDEBAR_SLIDE).with_easing(gpui_kit::ease_out_quint()),
-                    move |d, t| d.w(px(w * if opening { t } else { 1. - t })));
-            div().flex().size_full().child(clip).child(div().flex_1().min_w_0().h_full().child(content)).into_any_element()
-        } else if self.sidebar_open {
-            let sidebar = self.sidebar(cx);
-            ui::h_resizable("shell-split")
-                .child(ui::resizable_panel().size(px(SIDEBAR_WIDTH)).size_range(px(200.)..px(360.)).child(sidebar))
-                .child(ui::resizable_panel().child(content))
-                .into_any_element()
-        } else {
-            content.into_any_element()
-        };
+        let body = Sidebar::layout(&self.sidebar, content, cx);
         // An overlay that closed took the focus with it: with nothing focused, the toolbar's dispatched actions
         // (settings, fetch, pull, push) reach no listener. Give it back to the window.
         if window.focused(cx).is_none() { self.focus.focus(window, cx) }
         div().id("shell").track_focus(&self.focus).key_context("Loupe").relative().flex().flex_col().size_full()
-            .bg(theme::sidebar()).text_color(theme::text()).font_family(theme::UI_FONT).text_size(theme::UI_SIZE)
-            .capture_key_down(cx.listener(|s, e, _, cx| s.alert_keys(e, cx)))
+            .bg(theme::sidebar()).text_color(theme::text()).font_family(theme::ui_font()).text_size(theme::ui_size())
+            .capture_key_down(overlay::key_handler(&self.overlays))
+            .on_modifiers_changed(cx.listener(|s, e: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                s.set_hints(e.modifiers == Modifiers { alt: true, platform: true, ..Default::default() }, cx)
+            }))
             .on_action(cx.listener(|s, _: &OpenRepository, _, cx| s.open_repository(cx)))
             .on_action(cx.listener(|s, _: &GoToWorktree, w, cx| s.open_switcher(w, cx)))
-            .on_action(cx.listener(|s, _: &ToggleSidebar, _, cx| s.toggle_sidebar(cx)))
+            .on_action(cx.listener(|s, _: &ToggleSidebar, _, cx| s.sidebar.update(cx, |b, cx| b.toggle(cx))))
             .on_action(cx.listener(|s, _: &ChangesTab, _, cx| s.set_tab(Tab::Changes, cx)))
             .on_action(cx.listener(|s, _: &HistoryTab, _, cx| s.set_tab(Tab::History, cx)))
             .on_action(cx.listener(|s, _: &PullsTab, _, cx| s.set_tab(Tab::Pulls, cx)))
@@ -514,53 +503,11 @@ impl Render for Shell {
             })))
             .child(title_bar)
             .child(div().flex_1().min_h_0().child(body))
-            .when_some(self.toast.as_ref(), |d, t| d.child(
-                div().absolute().bottom(px(18.)).left_0().right_0().flex().justify_center().child(
-                    ui::toast(if t.undoable { "circle-check" } else { "undo-2" }, t.text.clone())
-                        .when(t.undoable, |d| d.child(ui::link_button("toast-undo", "Undo")
-                            .on_click(|_, w, cx| w.dispatch_action(Box::new(Undo), cx))))
-                        .child(div().id("toast-close").cursor_pointer().on_click(cx.listener(|s, _, _, cx| s.hide_toast(cx)))
-                            .child(ui::icon("x").size(px(12.)).text_color(theme::text_faint()))))))
+            .children(Overlays::toast_layer(&self.overlays, cx))
             .children(self.workspace.read(cx).overlay.clone())
             .children(self.branches.clone())
             .children(self.switcher.clone())
-            .children(self.modal_view(cx))
-            .children(self.alert(cx))
-    }
-}
-
-impl Shell {
-    /// Return or Esc on the alert, Esc on a dialog: what NSAlert and confirmationDialog do. Here at the root,
-    /// because nothing inside them has focus.
-    fn alert_keys(&mut self, e: &gpui_kit::KeyDownEvent, cx: &mut Context<Self>) {
-        let key = e.keystroke.key.as_str();
-        if !matches!(key, "enter" | "escape") || e.keystroke.modifiers.modified() { return }
-        let model = self.selected().filter(|m| m.read(cx).state.error.is_some());
-        if let Some(m) = model { m.update(cx, |m, cx| m.clear_error(cx)) }
-        else if self.workspace.read(cx).error.is_some() { self.workspace.update(cx, |a, cx| { a.error = None; cx.notify() }) }
-        else if key == "escape" && self.modal.is_some() { self.modal = None; cx.notify() }
-        else if matches!(self.modal, Some(sidebar::Modal::CantUndo { revert: None, .. })) { self.modal = None; cx.notify() }
-        else { return }
-        cx.stop_propagation();
-    }
-
-    /// The "Git" alert (SH-06, SH-25): the selected worktree's error, else the app's. OK clears it.
-    fn alert(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let model = self.selected().filter(|m| m.read(cx).state.error.is_some());
-        // Swift: app-level failures are titled "Error", a worktree's git failures "Git".
-        let title = if model.is_some() { "Git" } else { "Error" };
-        let text = match &model { Some(m) => m.read(cx).state.error.clone()?, None => self.workspace.read(cx).error.clone()? };
-        let app = self.workspace.clone();
-        let ok = move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| match &model {
-            Some(m) => m.update(cx, |m, cx| m.clear_error(cx)),
-            None => app.update(cx, |a, cx| { a.error = None; cx.notify() }),
-        };
-        Some(div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(theme::backdrop())
-            .child(ui::card().w(px(420.)).p_4().gap_3().bg(theme::raised())
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(div().id("alert-text").max_h(px(300.)).overflow_y_scroll().text_size(px(12.)).text_color(theme::text_muted()).child(text))
-                .child(div().flex().justify_end().child(ui::pill_primary("alert-ok", "OK", theme::blue()).on_click(ok))))
-            .into_any_element())
+            .children(Overlays::dialog_layer(&self.overlays, cx))
     }
 }
 

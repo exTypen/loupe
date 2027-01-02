@@ -144,13 +144,13 @@ pub fn badge(model: &Entity<ChecksModel>, cx: &App) -> Stateful<Div> {
     let app = m.app.clone();
     let tip = format!("CI checks — {} passed, {} running, {} queued, {} failing", s.passed, s.running, s.queued, s.failing);
     let count = |icon: AnyElement, n: usize, c: Hsla| div().flex().items_center().gap_1().child(icon).child(div().text_color(c).child(n.to_string()));
-    div().id("ci-badge").flex().items_center().gap_2().px_2().h(px(22.)).rounded(theme::RADIUS_PILL).cursor_pointer()
+    div().id("ci-badge").flex().items_center().gap_2().px_2().h(px(22.)).rounded(theme::radius_pill()).cursor_pointer()
         .text_size(px(12.)).hover(|d| d.bg(theme::hover()))
         .map(|d| if s.total == 0 {
             d.child(ui::icon("circle-dashed")).child(div().text_color(theme::text_muted()).child("Checks"))
         } else {
             d.when(s.failing > 0, |d| d.child(count(state_icon(CheckState::Failing), s.failing, theme::red())))
-                .when(s.running > 0, |d| d.child(count(state_icon(CheckState::Running), s.running, theme::accent())))
+                .when(s.running > 0, |d| d.child(count(state_icon(CheckState::Running), s.running, theme::orange())))
                 .when(s.queued > 0, |d| d.child(count(state_icon(CheckState::Pending), s.queued, theme::text_muted())))
                 .child(count(state_icon(CheckState::Success), s.passed, theme::green()))
                 .child(div().text_color(theme::text_muted()).child("checks"))
@@ -242,7 +242,7 @@ impl ChecksOverlay {
         } else if s.failing > 0 {
             (ui::icon("octagon-x").size(px(20.)).text_color(theme::red()).into_any_element(), c.headline())
         } else if s.running + s.queued > 0 {
-            (div().size(px(16.)).m(px(2.)).rounded_full().bg(theme::accent()).into_any_element(), c.headline())
+            (div().size(px(16.)).m(px(2.)).rounded_full().bg(theme::orange()).into_any_element(), c.headline())
         } else {
             (ui::icon("badge-check").size(px(20.)).text_color(theme::green()).into_any_element(), c.headline())
         };
@@ -257,8 +257,8 @@ impl ChecksOverlay {
             .child(div().w(px(260.)).flex_none().child(Input::new(&self.filter)))
             .child(div().flex_1())
             .map(|d| if let Some(e) = &c.error {
-                d.child(div().flex().items_center().gap_1().min_w_0().text_size(px(11.5)).text_color(theme::accent())
-                    .child(ui::icon("triangle-alert").text_color(theme::accent())).child(div().truncate().child(e.clone())))
+                d.child(div().flex().items_center().gap_1().min_w_0().text_size(px(11.5)).text_color(theme::orange())
+                    .child(ui::icon("triangle-alert").text_color(theme::orange())).child(div().truncate().child(e.clone())))
             } else if let Some(n) = c.notice.clone() {
                 let tip = n.clone();
                 d.child(div().id("ci-notice").flex().items_center().gap_1().min_w_0().max_w(px(520.)).text_size(px(11.5)).text_color(theme::text_muted())
@@ -268,7 +268,7 @@ impl ChecksOverlay {
             .when_some(c.last_updated, |d, t| d.child(div().flex_none().text_size(px(11.5)).text_color(theme::text_faint()).child(updated_label(t.elapsed()))))
             .child(ui::icon_button("ci-refresh", "refresh-cw").tooltip(|w, cx| Tooltip::new("Refresh now").build(w, cx))
                 .on_click(move |_, _, cx| me.update(cx, |o, cx| { o.model.update(cx, |m, cx| { m.refresh(cx); }); })))
-            .child(ui::pill("ci-done", "Done").on_click(move |_, _, cx| me2.update(cx, |o, cx| o.close(cx))))
+            .child(ui::button("ci-done", "Done").on_click(move |_, _, cx| me2.update(cx, |o, cx| o.close(cx))))
     }
 
     fn list(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -338,7 +338,7 @@ impl Render for ChecksOverlay {
             .on_action(cx.listener(|o, _: &BackToList, _, cx| if o.open.is_some() { o.open_check(None, cx) }))
             .on_mouse_down(MouseButton::Left, move |_, _, cx| me.update(cx, |o, cx| o.close(cx)))
             .child(div().id("ci-card").w(w).h(h).flex().flex_col().overflow_hidden().rounded(px(14.)).border_1().border_color(theme::border())
-                .bg(theme::canvas()).shadow_lg().text_size(theme::UI_SIZE).text_color(theme::text())
+                .bg(theme::canvas()).shadow_lg().text_size(theme::ui_size()).text_color(theme::text())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(body))
     }
@@ -380,7 +380,7 @@ fn state_icon(s: CheckState) -> AnyElement {
         CheckState::Failing => ui::icon("circle-x").text_color(theme::red()).into_any_element(),
         // Static: a job can run for an hour, and an endless animation redraws the window every frame (f310e64).
         CheckState::Running => div().size(px(14.)).flex().flex_none().items_center().justify_center()
-            .child(div().size(px(10.)).rounded_full().bg(theme::accent())).into_any_element(),
+            .child(div().size(px(10.)).rounded_full().bg(theme::orange())).into_any_element(),
         CheckState::Pending => ui::icon("circle-dashed").into_any_element(),
         CheckState::Success => ui::icon("circle-check").text_color(theme::green()).into_any_element(),
         CheckState::Skipped => ui::icon("circle-minus").text_color(theme::text_faint()).into_any_element(),
@@ -542,17 +542,17 @@ impl CheckDetail {
             let j = job.clone().unwrap_or_default();
             let label: SharedString = if self.busy == Some(a) { "Working…".into() } else { a.title().into() };
             let icon = match a { CiAction::RerunJob => "refresh-cw", CiAction::Cancel => "circle-stop", _ => "refresh-ccw-dot" };
-            let mut b = ui::pill(ElementId::Name(format!("ci-act-{a:?}").into()), "").child(ui::icon(icon)).child(label)
+            let mut b = ui::button(ElementId::Name(format!("ci-act-{a:?}").into()), "").child(ui::icon(icon)).child(label)
                 .tooltip(move |w, cx| Tooltip::new(a.help()).build(w, cx));
             if self.busy.is_none() { b = b.on_click(cx.listener(move |d, _, _, cx| d.perform(a, j.clone(), cx))) } else { b = b.opacity(0.5) }
             buttons = buttons.child(b);
         }
         if self.log.is_some() {
-            buttons = buttons.child(ui::pill("ci-copy", "Copy Log").on_click(cx.listener(|d, _, _, cx| {
+            buttons = buttons.child(ui::button("ci-copy", "Copy Log").on_click(cx.listener(|d, _, _, cx| {
                 if let Some(l) = &d.log { cx.write_to_clipboard(ClipboardItem::new_string(copy_text(l))) }
             })));
         }
-        if let Some(u) = url { buttons = buttons.child(ui::pill("ci-web", format!("Open in {forge}")).on_click(move |_, _, cx| cx.open_url(&u))) }
+        if let Some(u) = url { buttons = buttons.child(ui::button("ci-web", format!("Open in {forge}")).on_click(move |_, _, cx| cx.open_url(&u))) }
         let info = job.map(|j| {
             let steps = j.steps.as_deref().unwrap_or(&[]);
             let dur = duration(steps.first().and_then(|s| s.started.as_deref()), steps.last().and_then(|s| s.stopped.as_deref()), now());
@@ -614,7 +614,7 @@ impl CheckDetail {
                     .children(log.problems.iter().take(200).enumerate().map(|(i, p)| {
                         let index = p.index;
                         div().id(ElementId::Name(format!("ci-p-{i}").into())).cursor_pointer().line_clamp(2)
-                            .font_family(theme::CODE_FONT).text_size(px(11.)).text_color(if p.warning { theme::accent() } else { theme::red() })
+                            .font_family(theme::code_font()).text_size(px(11.)).text_color(if p.warning { theme::orange() } else { theme::red() })
                             .hover(|d| d.bg(theme::hover()))
                             .child(clean(&p.line).into_owned())
                             .on_click(cx.listener(move |d, _, _, cx| d.jump(index, cx)))
@@ -625,7 +625,7 @@ impl CheckDetail {
             // Says what's missing: after a live-tail trim it isn't "the last 16 MB" (§14 CI.swift:778).
             col = col.child(div().flex().items_center().gap_2().px_3().py_1().flex_none().text_size(px(11.5)).text_color(theme::text_muted())
                 .child(format!("The first {} of the log aren't shown.", size_label(log.truncated_bytes)))
-                .child(ui::pill("ci-full", "Load Full Log").h(px(22.)).on_click(cx.listener(|d, _, _, cx| d.load_earlier(cx)))));
+                .child(ui::button("ci-full", "Load Full Log").h(px(22.)).on_click(cx.listener(|d, _, _, cx| d.load_earlier(cx)))));
         }
         let sel = self.selection.map(|(a, b)| (a.min(b), a.max(b)));
         let list = uniform_list("ci-log", self.shown.len(), cx.processor(move |d: &mut CheckDetail, range: std::ops::Range<usize>, _, cx| {
@@ -650,7 +650,7 @@ impl CheckDetail {
         .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         .with_width_from_item(Some(self.widest))
         .track_scroll(&self.scroll)
-        .flex_1().min_h_0().py_2().font_family(theme::CODE_FONT).text_size(px(11.5)).bg(theme::card());
+        .flex_1().min_h_0().py_2().font_family(theme::code_font()).text_size(px(11.5)).bg(theme::card());
         col = col.child(list);
         if let Some(e) = &log.error { col = col.child(div().p(px(6.)).flex_none().text_size(px(11.5)).text_color(theme::red()).child(e.clone())) }
         col.into_any_element()
@@ -668,11 +668,11 @@ impl CheckDetail {
                     .children(self.annotations.iter().map(|a| {
                         let (icon, color) = match a.annotation_level.as_deref() {
                             Some("failure") => ("circle-x", theme::red()),
-                            Some("warning") => ("triangle-alert", theme::accent()),
+                            Some("warning") => ("triangle-alert", theme::orange()),
                             _ => ("info", theme::text_muted()),
                         };
                         div().flex().gap_2().child(ui::icon(icon).text_color(color)).child(div().flex().flex_col().gap_0p5()
-                            .child(div().font_family(theme::CODE_FONT).text_size(px(11.)).text_color(theme::text_muted())
+                            .child(div().font_family(theme::code_font()).text_size(px(11.)).text_color(theme::text_muted())
                                 .child(a.path.clone() + &a.start_line.map(|l| format!(":{l}")).unwrap_or_default()))
                             .when_some(a.title.clone().filter(|t| !t.is_empty()), |d, t| d.child(div().font_weight(FontWeight::MEDIUM).child(t)))
                             .child(a.message.clone()))
@@ -687,7 +687,7 @@ impl CheckDetail {
         };
         let url = self.check.web_url(&m.base_url(cx));
         ui::empty_state("square-arrow-out-up-right", title, text)
-            .when_some(url, |d, u| d.child(ui::pill("ci-details", "Open Details").on_click(move |_, _, cx| cx.open_url(&u))))
+            .when_some(url, |d, u| d.child(ui::button("ci-details", "Open Details").on_click(move |_, _, cx| cx.open_url(&u))))
             .into_any_element()
     }
 }
@@ -771,7 +771,7 @@ fn style_color(s: LogStyle) -> (Hsla, bool) {
         LogStyle::Plain => (theme::text(), false),
         LogStyle::Header => (theme::text_muted(), true),
         LogStyle::Error => (theme::red(), true),
-        LogStyle::Warning => (theme::accent(), false),
+        LogStyle::Warning => (theme::orange(), false),
         LogStyle::Notice => (theme::blue(), false),
         LogStyle::Debug => (theme::text_faint(), false),
         LogStyle::Command => (theme::text_muted(), false),

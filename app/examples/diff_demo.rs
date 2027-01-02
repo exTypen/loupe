@@ -154,8 +154,8 @@ fn main() {
     eprintln!("generated {} lines in {:.0} ms", big.lines.len(), t.elapsed().as_secs_f64() * 1e3);
     let small = Arc::new(FileDiff::parse_patch(Some("Sources/repository.rs".into()), Some("Sources/repository.rs".into()), SMALL));
     let comments = vec![
-        InlineComment { author: "mira".into(), body: "Does v2 need git ≥ 2.11? We still claim 2.9 in the README.".into(), new_line: Some(15), old_line: None, draft_id: None },
-        InlineComment { author: "You".into(), body: "Sorting here hides the order git reports; the tree sorts anyway.".into(), new_line: Some(20), old_line: None, draft_id: Some(1) },
+        InlineComment { author: "mira".into(), body: "Does v2 need git ≥ 2.11? We still claim 2.9 in the README.".into(), new_line: Some(15), old_line: None, ..Default::default() },
+        InlineComment { author: "You".into(), body: "Sorting here hides the order git reports; the tree sorts anyway.".into(), new_line: Some(20), old_line: None, draft_id: Some(1), ..Default::default() },
     ];
     let start_small = std::env::var("DEMO_FILE").is_ok_and(|v| v == "small");
     let bench = std::env::var("DEMO_SCROLL").is_ok();
@@ -190,7 +190,7 @@ fn main() {
                     let w2 = weak.clone();
                     d.on_add_comment(move |new, old, body, _, cx| {
                         w2.update(cx, |demo, cx| {
-                            demo.comments.push(InlineComment { author: "You".into(), body, new_line: new, old_line: old, draft_id: Some(demo.comments.len() as u64 + 1) });
+                            demo.comments.push(InlineComment { author: "You".into(), body, new_line: new, old_line: old, draft_id: Some(demo.comments.len() as u64 + 1), ..Default::default() });
                             let c = demo.comments.clone();
                             demo.diff.update(cx, |d, cx| d.set_comments(c, cx));
                         }).ok();

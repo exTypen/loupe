@@ -228,7 +228,7 @@ impl Render for AddWorktreeSheet {
                 d.child(field_row().child(label("Branch")).child(div().flex_1().child(Select::new(&self.existing).id("wt-existing").placeholder("Choose…").menu_max_h(px(260.)))))
             })
             .child(field_row().child(label("Location")).child(div().flex_1().min_w_0().child(Input::new(&self.path)))
-                .child(ui::pill("wt-choose", "Choose…").on_click(cx.listener(|s, _, _, cx| s.choose_location(cx)))))
+                .child(ui::button("wt-choose", "Choose…").on_click(cx.listener(|s, _, _, cx| s.choose_location(cx)))))
             .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(12.5)).text_color(theme::red()).child(e)));
         div().absolute().inset_0().occlude().flex().items_center().justify_center().bg(theme::backdrop())
             .capture_key_down(cx.listener(|s, e: &gpui_kit::KeyDownEvent, _, cx| if e.keystroke.key == "escape" { s.cancel(cx); cx.stop_propagation() }))
@@ -236,9 +236,8 @@ impl Render for AddWorktreeSheet {
                 .child(ui::card_header(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child("New Worktree"), div()))
                 .child(body)
                 .child(ui::card_footer(div().flex().w_full().justify_end().gap_2()
-                    .child(ui::pill("wt-cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| s.cancel(cx))))
-                    .child(ui::pill_primary("wt-create", SharedString::from(if self.working { "Creating…" } else { "Create" }), theme::blue())
-                        .when(!enabled, |d| d.opacity(0.4))
+                    .child(ui::button_quiet("wt-cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| s.cancel(cx))))
+                    .child(ui::button_primary_if("wt-create", SharedString::from(if self.working { "Creating…" } else { "Create" }), enabled)
                         .when(enabled, |d| d.on_click(cx.listener(|s, _, _, cx| s.create(cx))))))))
     }
 }

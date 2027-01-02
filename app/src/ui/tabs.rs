@@ -106,7 +106,7 @@ pub fn tab_bar(nav: &CodeNav, changed: impl Fn(&str) -> Option<Hsla>, on: OnTabE
             div().id(ElementId::Name(group.clone())).group(group.clone()).flex().flex_none().items_center().gap_1p5()
                 .h_full().px_3().text_size(px(12.5)).cursor_pointer()
                 .border_r_1().border_color(theme::border())
-                .map(|d| if active { d.bg(theme::canvas()).text_color(theme::text()).border_t_2().border_color(theme::accent()) }
+                .map(|d| if active { d.bg(theme::canvas()).text_color(theme::text()).border_t_2().border_color(theme::text()) }
                          else { d.text_color(theme::text_muted()).hover(|s| s.bg(theme::hover())) })
                 .on_click(move |_, w, cx| o1(TabEvent::Select(p1.clone()), w, cx))
                 .child(ui::file_icon(path).size(px(13.)))
@@ -144,7 +144,7 @@ pub fn nav_controls(nav: &CodeNav, path: &str, outline: &Outline, busy: Option<&
     let can_back = !nav.back.is_empty();
     let can_forward = !nav.forward.is_empty();
     div().flex().items_center().gap_0p5()
-        .when_some(busy, |d, w| d.child(div().px_1().font_family(theme::CODE_FONT).text_size(px(11.)).text_color(theme::text_muted()).truncate().child(format!("{w}…"))))
+        .when_some(busy, |d, w| d.child(div().px_1().font_family(theme::code_font()).text_size(px(11.)).text_color(theme::text_muted()).truncate().child(format!("{w}…"))))
         .child(ui::icon_button("nav-back", "chevron-left").when(!can_back, |d| d.opacity(0.35))
             .when(can_back, |d| d.on_click(move |_, w, cx| b(TabEvent::Back, w, cx))))
         .child(ui::icon_button("nav-forward", "chevron-right").when(!can_forward, |d| d.opacity(0.35))
@@ -205,7 +205,7 @@ pub fn results_panel(results: &NavResults, on: OnTabEvent) -> AnyElement {
         .child(div().flex().items_center().gap_1().px_3().h(px(30.)).flex_none().bg(theme::card_header())
             .border_b_1().border_color(theme::border()).text_size(px(12.5))
             .child(div().text_color(theme::text_muted()).child(prefix))
-            .child(div().font_family(theme::CODE_FONT).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(word.to_string()))
+            .child(div().font_family(theme::code_font()).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(word.to_string()))
             .child(div().flex_1())
             .child(ui::icon_button("results-close", "x").on_click(move |_, w, cx| close(TabEvent::DismissResults, w, cx))))
         .child(uniform_list("nav-results", hits.len(), move |range, _, _| {
@@ -217,8 +217,8 @@ pub fn results_panel(results: &NavResults, on: OnTabEvent) -> AnyElement {
                     .on_click(move |_, w, cx| o(TabEvent::Open(loc.clone()), w, cx))
                     .child(ui::file_icon(&h.path).size(px(12.)))
                     .child(div().w(px(260.)).flex_none().text_ellipsis_start().whitespace_nowrap().overflow_hidden()
-                        .font_family(theme::CODE_FONT).text_size(px(11.)).text_color(theme::text_muted()).child(format!("{}:{}", h.path, h.line)))
-                    .child(div().flex_1().min_w_0().truncate().font_family(theme::CODE_FONT).text_size(px(12.)).text_color(theme::text()).child(h.text))
+                        .font_family(theme::code_font()).text_size(px(11.)).text_color(theme::text_muted()).child(format!("{}:{}", h.path, h.line)))
+                    .child(div().flex_1().min_w_0().truncate().font_family(theme::code_font()).text_size(px(12.)).text_color(theme::text()).child(h.text))
                     .into_any_element()
             }).collect::<Vec<AnyElement>>()
         }).flex_1())

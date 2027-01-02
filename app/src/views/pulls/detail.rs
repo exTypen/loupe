@@ -703,7 +703,9 @@ impl PullDetail {
     fn inline_comments(&self, path: &str) -> Vec<rdiff::InlineComment> {
         let m = pull::inline_comments(&self.comments, &self.drafts);
         m.get(path).into_iter().flatten().map(|c| rdiff::InlineComment {
-            author: c.author.clone(), body: c.body.clone(),
+            author: c.author.clone(), avatar: c.avatar_url.clone(), body: c.body.clone(),
+            time: c.created_at.as_deref().and_then(super::time::parse),
+            older_push: c.commit_id.as_ref().is_some_and(|s| !s.is_empty() && *s != self.pr.head.sha),
             new_line: c.new_line.map(|n| n as u32), old_line: c.old_line.map(|n| n as u32),
             draft_id: c.draft_id.as_deref().map(draft_key),
         }).collect()
@@ -756,7 +758,7 @@ impl PullDetail {
                 .child(div().flex().flex_none().items_center().gap_2()
                     // Only while loading: nothing animates otherwise.
                     .child(div().size(px(16.)).flex_none().when(self.loading, |d| d.child(ui::icon("loader").text_color(theme::text_faint()))))
-                    .when_some(load_error, |d, e| d.child(div().id("pr-load-error").child(ui::icon("triangle-alert").text_color(theme::accent()))
+                    .when_some(load_error, |d, e| d.child(div().id("pr-load-error").child(ui::icon("triangle-alert").text_color(theme::orange()))
                         .tooltip(move |w, cx| Tooltip::new(format!("Couldn't refresh: {e}")).build(w, cx))))
                     .child(Button::new("pr-checkout").small().label("Check Out").icon(gpui_kit::component::Icon::empty().path("icons/git-branch.svg"))
                         .tooltip("Check Out in New Worktree")
@@ -767,14 +769,14 @@ impl PullDetail {
             .child(div().flex().items_center().gap_2p5().min_w_0().text_size(px(12.5))
                 .child(avatar(&pr.user, 18., me, cx))
                 .child(div().flex_none().font_weight(FontWeight::MEDIUM).child(pr.user.login.clone()))
-                .child(div().id("pr-refs").min_w_0().truncate().font_family(theme::CODE_FONT).text_size(px(12.)).text_color(theme::text_muted())
+                .child(div().id("pr-refs").min_w_0().truncate().font_family(theme::code_font()).text_size(px(12.)).text_color(theme::text_muted())
                     .child(format!("{} → {}", pr.head.ref_, pr.base.ref_)))
                 .when_some(pr.additions.zip(pr.deletions), |d, (a, r)| d
                     .child(div().flex_none().text_color(theme::green()).child(format!("+{a}")))
                     .child(div().flex_none().text_color(theme::red()).child(format!("−{r}"))))
                 .children([(ReviewerState::Approved, "approved", "circle-check", theme::green()),
                            (ReviewerState::ChangesRequested, "requested changes", "circle-alert", theme::red()),
-                           (ReviewerState::Pending, "pending", "circle", theme::accent())].into_iter().filter_map(|(s, label, icon, color)| {
+                           (ReviewerState::Pending, "pending", "circle", theme::orange())].into_iter().filter_map(|(s, label, icon, color)| {
                     let n = states.iter().filter(|(_, x)| *x == s).count();
                     (n > 0).then(|| {
                         let on = self.badge_open == Some(s);
@@ -826,14 +828,13 @@ impl PullDetail {
                     .child(radio("ev-comment", "Comment", ReviewEvent::Comment, cx))
                     .child(radio("ev-approve", "Approve", ReviewEvent::Approve, cx))
                     .child(radio("ev-request", "Request Changes", ReviewEvent::RequestChanges, cx)))
-                .when(stale, |d| d.child(div().flex().items_center().gap_1p5().text_size(px(12.)).text_color(theme::accent())
-                    .child(ui::icon("triangle-alert").text_color(theme::accent()))
+                .when(stale, |d| d.child(div().flex().items_center().gap_1p5().text_size(px(12.)).text_color(theme::orange())
+                    .child(ui::icon("triangle-alert").text_color(theme::orange()))
                     .child("Pending comments were written on an earlier commit: their lines may have moved.")))
                 .child(div().flex().items_center().gap_2()
                     .child(div().flex_1().text_size(px(12.)).text_color(theme::text_muted()).child(pending))
-                    .child(ui::pill("review-cancel", "Cancel").on_click(cx.listener(|d, _, _, cx| { d.review = None; cx.notify() })))
-                    .child(ui::pill_primary("review-submit", if r.sending { "Submitting…" } else { "Submit Review  ⌘↩" }, theme::blue())
-                        .when(!can, |d| d.opacity(0.4))
+                    .child(ui::button_quiet("review-cancel", "Cancel").on_click(cx.listener(|d, _, _, cx| { d.review = None; cx.notify() })))
+                    .child(ui::button_primary_if("review-submit", if r.sending { "Submitting…" } else { "Submit Review  ⌘↩" }, can)
                         .when(can, |d| d.on_click(cx.listener(|d, _, _, cx| d.submit_review(cx))))))
                 .into_any_element()))
     }
@@ -843,8 +844,8 @@ impl PullDetail {
         let name = match s { MergeStyle::Merge => "Merge", MergeStyle::Rebase => "Rebase", MergeStyle::Squash => "Squash" };
         Some(modal(format!("{name} #{} into {}?", self.pr.number, self.pr.base.ref_), None,
             div().flex().justify_end().gap_2()
-                .child(ui::pill("merge-cancel", "Cancel").on_click(cx.listener(|d, _, _, cx| { d.merge_confirm = None; cx.notify() })))
-                .child(ui::pill_primary("merge-ok", name, theme::blue()).on_click(cx.listener(move |d, _, _, cx| d.merge(s, cx))))
+                .child(ui::button_quiet("merge-cancel", "Cancel").on_click(cx.listener(|d, _, _, cx| { d.merge_confirm = None; cx.notify() })))
+                .child(ui::button_primary("merge-ok", name).on_click(cx.listener(move |d, _, _, cx| d.merge(s, cx))))
                 .into_any_element(), window))
     }
 
@@ -852,7 +853,7 @@ impl PullDetail {
     fn error_alert(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let e = self.error.clone()?;
         Some(modal(self.client.server_name().into(), Some(e),
-            div().flex().justify_end().child(ui::pill_primary("pr-alert-ok", "OK", theme::blue())
+            div().flex().justify_end().child(ui::button_primary("pr-alert-ok", "OK")
                 .on_click(cx.listener(|d, _, _, cx| { d.error = None; cx.notify() }))).into_any_element(), window))
     }
 
@@ -937,7 +938,7 @@ impl PullDetail {
                 .child(ui::icon(if open { "chevron-down" } else { "chevron-right" }).size(px(11.)).text_color(theme::text_faint()))
                 .child(ui::icon(if open { "folder-open" } else { "folder" }))
                 .child(div().flex_1().min_w_0().text_ellipsis_start().whitespace_nowrap().overflow_hidden().child(r.name.clone()))
-                .when(total > 0, |d| d.child(div().text_size(px(11.)).font_family(theme::CODE_FONT)
+                .when(total > 0, |d| d.child(div().text_size(px(11.)).font_family(theme::code_font())
                     .text_color(if done == total { theme::blue() } else { theme::text_faint() }).child(format!("{done}/{total}"))))
                 .context_menu(move |menu, _, _| {
                     let (a, b, c, e) = (w1.clone(), w1.clone(), w2.clone(), w2.clone());
@@ -972,7 +973,7 @@ impl PullDetail {
                 row.when(self.is_viewed(&path), |d| d.opacity(0.5))
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .map(|d| if f.is_binary { d.child(div().text_size(px(11.)).text_color(theme::text_faint()).child("binary")) } else {
-                        d.child(div().flex().flex_none().gap_1().font_family(theme::CODE_FONT).text_size(px(11.))
+                        d.child(div().flex().flex_none().gap_1().font_family(theme::code_font()).text_size(px(11.))
                             .child(div().text_color(theme::green()).child(format!("+{}", f.additions)))
                             .child(div().text_color(theme::red()).child(format!("−{}", f.deletions))))
                     })
@@ -1184,7 +1185,7 @@ impl PullDetail {
             Err(e) => {
                 let p = sel.clone().unwrap_or_default();
                 div().flex_1().child(ui::empty_state("triangle-alert", "Can't Load the File", e)
-                    .child(ui::pill("full-retry", "Retry").on_click(cx.listener(move |d, _, _, cx| { d.full.remove(&p); d.ensure_full(cx); cx.notify() }))))
+                    .child(ui::button("full-retry", "Retry").on_click(cx.listener(move |d, _, _, cx| { d.full.remove(&p); d.ensure_full(cx); cx.notify() }))))
                     .into_any_element()
             }
             Ok(None) if sel.is_some() && whole => div().flex_1().child(ui::empty_state("loader", "", "")).into_any_element(),

@@ -54,6 +54,7 @@ impl T {
             let mut p = loupe_forge::settings::shared();
             p.set_string("aiHarness", "off");
             for k in ["collapsed", "recent", "currentSpace", "commitOverview", "filePanel", "markdownPreview", "pullsMine", "diffLayout"] { p.set(k, None) }
+            p.set_string("appearance", "dark");
         }
         let mut cx = HeadlessAppContext::with_platform(
             gpui_kit::platform::current_platform(true).text_system(),
@@ -62,12 +63,12 @@ impl T {
         );
         cx.update(|cx| {
             gpui_kit::init(cx);
-            loupe_app::ui::install_theme(cx);
+            loupe_app::theme::install(cx);
             loupe_app::shell::keys::load_shortcuts(cx);
         });
         let app = cx.update(|cx| cx.new(|cx| AppModel::new(Some(s), cx)));
         cx.update(|cx| {
-            loupe_app::state::adapt::apply_code_theme();
+            loupe_app::ui::apply_appearance(cx);
             loupe_app::shell::keys::install(cx);
         });
         let (window, shell) = cx.update(|cx| {
@@ -116,11 +117,20 @@ impl T {
     pub fn read<R>(&self, f: impl FnOnce(&AppModel, &App) -> R) -> R { self.cx.read_entity(&self.app, f) }
     pub fn tab(&self) -> Tab { self.read(|a, _| a.tab) }
 
-    /// Compares the window with baseline `name`; mismatches are collected and fail the test at its end.
+    /// Compares the window, dark and light, with the baselines `name` and `name-light`; mismatches are collected and
+    /// fail the test at its end.
     pub fn shot(&mut self, name: &str) {
-        self.settle();
-        let img = self.cx.capture_screenshot(self.window).expect("Metal offscreen rendering");
-        if let Err(e) = shot::check(name, &img) { self.shots.push(format!("{name}: {e}")) }
+        for (dark, name) in [(false, format!("{name}-light")), (true, name.to_string())] {
+            self.look(dark);
+            self.settle();
+            let img = self.cx.capture_screenshot(self.window).expect("offscreen rendering");
+            if let Err(e) = shot::check(&name, &img) { self.shots.push(format!("{name}: {e}")) }
+        }
+    }
+
+    fn look(&mut self, dark: bool) {
+        loupe_forge::settings::shared().set_string("appearance", if dark { "dark" } else { "light" });
+        self.cx.update(loupe_app::ui::apply_appearance);
     }
 }
 
@@ -418,8 +428,8 @@ fn settings_toggles(t: &mut T) {
 
 /// ⇧⌘S slides the sidebar shut and open again.
 fn sidebar_slide_toggle(t: &mut T) {
-    let open = |t: &T| t.cx.read_entity(&t.shell, |s, _| s.sidebar_open());
-    let sliding = |t: &T| t.cx.read_entity(&t.shell, |s, _| s.sidebar_sliding());
+    let open = |t: &T| t.cx.read_entity(&t.shell, |s, cx| s.sidebar_open(cx));
+    let sliding = |t: &T| t.cx.read_entity(&t.shell, |s, cx| s.sidebar_sliding(cx));
     assert!(open(t) && !sliding(t));
     t.win(|w, cx| w.press("cmd-shift-s", cx));
     t.cx.run_until_parked();

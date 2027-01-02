@@ -126,12 +126,12 @@ impl Settings {
                 .child(row("Access Token", div().w(px(280.)).child(Input::new(&a.token).small().mask_toggle())))
                 .when(github, |d| d.child(row("", div().id("gh-token-tip")
                     .tooltip(|w, cx| gpui_kit::component::tooltip::Tooltip::new("Reads the token `gh auth login` stored for this host").build(w, cx))
-                    .child(ui::pill("gh-token", "Use GitHub CLI Token").on_click(cx.listener(|s, _, w, cx| s.use_gh_token(w, cx)))))))
+                    .child(ui::button("gh-token", "Use GitHub CLI Token").on_click(cx.listener(|s, _, w, cx| s.use_gh_token(w, cx)))))))
                 .child(foot("Give the token repository read and write access: Loupe uses it for pushes and fetches over HTTPS too."))
                 .child(div().flex().items_center().gap_2().p_3()
                     .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(theme::text_muted()).children(a.status.clone()))
-                    .child(ui::pill("add-cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| { s.adding = None; cx.notify() })))
-                    .child(ui::pill_primary("add-ok", "Add", theme::blue()).when(!enabled, |d| d.opacity(0.4).cursor_default())
+                    .child(ui::button_quiet("add-cancel", "Cancel").on_click(cx.listener(|s, _, _, cx| { s.adding = None; cx.notify() })))
+                    .child(ui::button_primary_if("add-ok", "Add", enabled)
                         .when(enabled, |d| d.on_click(cx.listener(|s, _, w, cx| s.add_account(w, cx)))))))
     }
 }
