@@ -3,7 +3,9 @@
 //!
 //! One rule for all three (the Swift app had three: the toolbar ignored `isMerged` and only looked at the loaded
 //! list, and the sidebar item checked nothing, FLOWS.md §14): the branch is set, there's a client, it has commits
-//! the default branch hasn't, it isn't merged, and the forge has no open PR for it. Checked once per
+//! the default branch hasn't, it isn't merged there (by local git or a merged PR), and the forge has no open PR for
+//! it. Work a PR merged into another branch can still be offered to the default one, but only when asked for: the banner
+//! stays away. Checked once per
 //! "HEAD refs-version branch client merged ahead" key (vault: 1d10383, "checked once per HEAD"); a key change cancels
 //! the check in flight. Nothing polls. The commit count comes from the status refresh's merged check
 //! (`WorktreeState::ahead_of_default`), so the offer runs no git: only the forge's open-PR lookup, and only when
@@ -53,8 +55,8 @@ fn known(model: &Entity<WorktreeModel>, cx: &mut App) -> Option<Option<Offer>> {
     let (Some(app), Some(remote)) = (m.app.upgrade(), m.remote.clone()) else { return Some(None) };
     let client = app.read(cx).client_for(&remote, &path);
     let ahead = m.state.ahead_of_default.clone();
-    let key = format!("{} {} {branch} {} {} {ahead:?}", m.state.head_oid, m.state.refs_version, client.is_some(), m.state.is_merged);
-    let merged = m.state.is_merged;
+    let merged = m.state.is_merged || app.read(cx).is_pull_merged(&path);
+    let key = format!("{} {} {branch} {} {merged} {ahead:?}", m.state.head_oid, m.state.refs_version, client.is_some());
     if !cx.has_global::<Offers>() { cx.set_global(Offers::default()) }
     if let Some(e) = cx.global::<Offers>().0.get(&path) && e.key == key { return e.result.clone() }
     if let Some(c) = cx.global_mut::<Offers>().0.remove(&path).and_then(|e| e.cancel) { c.cancel() }
@@ -137,9 +139,11 @@ pub(super) fn undismiss(path: &str, branch: &str) {
 /// The Swift banner never appeared: its `.task` hung off an empty `Group`, which SwiftUI never shows, so the check
 /// never ran (no request reached the forge). This one runs.
 pub fn banner(model: &Entity<WorktreeModel>, cx: &mut App) -> Option<AnyElement> {
-    let o = offer(model, cx)?;
     let m = model.read(cx);
     let path = m.path_str();
+    if m.app.upgrade()?.read(cx).merged_pull(&path).is_some() { return None } // it went where it was meant to
+    let o = offer(model, cx)?;
+    let m = model.read(cx);
     let key = format!("{path}\t{}", o.branch);
     if dismissed(&key) { return None }
     let app = m.app.upgrade()?;

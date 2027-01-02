@@ -72,6 +72,10 @@ impl Shell {
                 AppEvent::NewWorktree { repo, base } => worktrees::open_add_worktree(&s.workspace, repo.clone(), base.clone(), w, cx),
                 _ => {}
             }),
+            // Back from the browser, where a pull request may have been merged.
+            cx.observe_window_activation(window, |s, w, cx| if w.is_window_active() {
+                s.workspace.update(cx, |a, cx| a.check_merged_pulls(None, Some(crate::state::merged::STALE), cx))
+            }),
             cx.subscribe(&filter, |_, _, e: &InputEvent, cx| if matches!(e, InputEvent::Change) { cx.notify() }),
             cx.observe_in(&app, window, |s, a, w, cx| {
                 let t = a.read(cx).tab;
@@ -318,21 +322,29 @@ fn beep() {
 }
 
 /// A row's look, shared by the sidebar and the quick switcher: icon, title over branch, merged/ahead/behind,
-/// change count, lock.
+/// change count, lock. Merged into another branch than the default one, the second line says which: it isn't on main
+/// yet.
 /// `lead`: the quick switcher's repo name, first.
 pub(crate) fn worktree_row_body(id: SharedString, repo: &str, wt: &Worktree, st: Status, selected: bool, lead: Option<String>) -> gpui_kit::Stateful<gpui_kit::Div> {
     let main = wt.path == repo;
     // Not on the main worktree: the repo's own folder often sits on a long-lived branch main contains.
-    let merged = st.merged && !main;
+    let pull = st.merged_pull.filter(|_| !main);
+    let merged = (st.merged && !main) || pull.is_some();
+    // What's on the default branch too, by local git's account, is simply merged.
+    let into = pull.filter(|p| !p.is_default && !st.merged).map(|p| p.base);
+    let elsewhere = into.is_some();
     let (icon, color) = if main { ("folder", theme::text_muted()) } else if merged { ("git-merge", theme::purple()) } else { ("git-branch", theme::blue()) };
     ui::list_row(id, selected).h(px(40.)).pl_2p5()
         .when_some(lead, |d, l| d.child(div().w(px(130.)).flex_none().truncate().text_color(theme::text_muted()).child(l)))
         .child(ui::icon(icon).text_color(color))
         .child(div().flex().flex_col().flex_1().min_w_0()
             .child(div().truncate().child(row_title(wt, repo)))
-            .child(div().truncate().text_size(px(11.)).text_color(theme::text_faint()).child(branch_label(wt))))
+            .child(div().truncate().text_size(px(11.)).map(|d| match into {
+                Some(b) => d.text_color(theme::purple()).child(format!("Merged → {b}")),
+                None => d.text_color(theme::text_faint()).child(branch_label(wt)),
+            })))
         .child(div().flex().flex_none().items_center().gap_1p5().text_size(px(11.))
-            .when(merged, |d| d.child(ui::badge_tinted("Merged", theme::purple())))
+            .when(merged && !elsewhere, |d| d.child(ui::badge_tinted("Merged", theme::purple())))
             .when(st.ahead > 0, |d| d.child(div().text_color(theme::text_muted()).child(format!("↑{}", st.ahead))))
             .when(st.behind > 0, |d| d.child(div().text_color(theme::text_muted()).child(format!("↓{}", st.behind))))
             .when(st.changes > 0, |d| d.child(ui::badge(st.changes.to_string())))
@@ -468,7 +480,10 @@ impl Render for Shell {
             // ⌘R: status here; History and the PR views reload on the event. Worktrees aren't re-listed (SH-38).
             .on_action(cx.listener(|s, _: &Refresh, _, cx| {
                 s.on_selected(cx, |m, cx| m.refresh(cx));
-                s.workspace.update(cx, |a, cx| a.emit(AppEvent::Refresh, cx));
+                s.workspace.update(cx, |a, cx| {
+                    a.check_merged_pulls(None, Some(Duration::ZERO), cx);
+                    a.emit(AppEvent::Refresh, cx)
+                });
             }))
             // ⌘Z in a text field never gets here (keys::NOT_IN_TEXT); Edit › Undo clicked while one has focus does,
             // and goes to the field, as Swift's undo: went to the first responder.

@@ -52,6 +52,7 @@ exactly as they do in your terminal.
   Drag a repository header to reorder it, or onto a space's dot to move it there.
 - Each repository header has its own button for a new worktree. Rows show the worktree's folder, with the
   branch checked out in it underneath.
+- A worktree whose pull request was merged says so, and into which branch when that isn't the default one.
 - Switch the branch of the current worktree from the title bar. Picking a remote branch creates a local
   branch that tracks it.
 - Remove and prune worktrees, and open them in Finder, Terminal, Zed or VS Code. Worktrees added or removed

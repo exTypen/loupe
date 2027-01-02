@@ -15,6 +15,7 @@ pub mod avatar;
 pub mod ci;
 pub mod client;
 pub mod git;
+pub mod merged;
 pub mod models;
 pub mod pull;
 pub mod pull_create;
